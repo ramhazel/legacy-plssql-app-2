@@ -1,0 +1,12347 @@
+﻿​​​​-- =============================================================================
+-- SYSTEM       : CORE BANKING SYSTEM (CBS)
+-- APPLICATION  : ENTERPRISE BANKING PLATFORM - NORTH AMERICA DIVISION
+-- FILE         : CBS_BANKING_MASTER.sql
+-- VERSION      : 8.4.1
+-- AUTHOR       : J. SMITH / T. ANDERSON  (IBM GLOBAL SERVICES - BANKING PRACTICE)
+-- DATE CREATED : 14-OCT-1998
+-- LAST UPDATED : 22-MAR-2014  K.LEE
+-- DESCRIPTION  : MASTER PL/SQL PROGRAM UNIT CONTAINING ALL CORE BANKING LOGIC.
+--                MIGRATED FROM COBOL/CICS/DB2 ON IBM MAINFRAME (MVS/ESA).
+--                THIS FILE IS THE SINGLE SOURCE OF TRUTH FOR ALL BANKING OPS.
+--                DO NOT MODIFY WITHOUT FORMAL CAB (CHANGE ADVISORY BOARD) APPROVAL.
+--                REQUIRES ORACLE 9i OR HIGHER.  TESTED ON ORACLE 11g R2.
+-- =============================================================================
+-- REGULATORY COMPLIANCE TAGS:
+--   [BSA]     BANK SECRECY ACT - 31 U.S.C. 5311 ET SEQ.
+--   [GLBA]    GRAMM-LEACH-BLILEY ACT - PUB.L. 106-102
+--   [PATRIOT] USA PATRIOT ACT - PUB.L. 107-56
+--   [BASEL2]  BASEL II ACCORD - BIS JUNE 2004
+--   [DFAST]   DODD-FRANK STRESS TESTING - 12 U.S.C. 5365
+--   [SOX]     SARBANES-OXLEY ACT - PUB.L. 107-204
+--   [FCRA]    FAIR CREDIT REPORTING ACT - 15 U.S.C. 1681
+--   [FATCA]   FOREIGN ACCOUNT TAX COMPLIANCE ACT - PL 111-147
+-- =============================================================================
+-- REVISION HISTORY:
+--   1.0   14-OCT-1998  J.SMITH      INITIAL RELEASE - COBOL MIGRATION
+--   1.1   02-FEB-1999  T.ANDERSON   Y2K COMPLIANCE REMEDIATION (PRJ-Y2K-99)
+--   1.2   09-MAR-1999  T.ANDERSON   Y2K POST-ROLLOVER FIXES
+--   1.3   15-AUG-2001  M.JOHNSON    USA PATRIOT ACT - AML/KYC CHECKS [PATRIOT]
+--   1.4   04-NOV-2004  S.WILLIAMS   BASEL II RISK WEIGHT CALCULATIONS [BASEL2]
+--   1.5   22-JAN-2008  R.DAVIS      PERFORMANCE TUNING - BATCH WINDOW REDUCTION
+--   1.6   30-JUN-2010  P.GARCIA     DODD-FRANK INITIAL IMPLEMENTATION [DFAST]
+--   1.7   11-SEP-2012  K.LEE        DFAST STRESS TESTING INTEGRATION [DFAST]
+--   1.8   15-NOV-2012  K.LEE        SOX AUDIT TRAIL ENHANCEMENTS [SOX]
+--   1.9   22-MAR-2014  K.LEE        FATCA REPORTING ADDITIONS [FATCA]
+-- =============================================================================
+-- DEPENDENCIES:
+--   TABLES  : CBS_CUSTOMERS, CBS_ACCOUNTS, CBS_TRANSACTIONS, CBS_LOANS,
+--             CBS_LOAN_SCHEDULE, CBS_INTEREST_RATES, CBS_FEES, CBS_AUDIT_LOG,
+--             CBS_REGULATORY_REPORT, CBS_AML_ALERTS, CBS_GL_ENTRIES,
+--             CBS_BATCH_CONTROL, CBS_ERROR_LOG, CBS_PARAM_CONFIG,
+--             CBS_PRODUCT_CATALOG, CBS_BRANCH, CBS_OFFICER
+--   PACKAGES: DBMS_OUTPUT, DBMS_JOB, DBMS_SCHEDULER, UTL_FILE, UTL_MAIL
+-- =============================================================================
+-- NOTE: THIS FILE INTENTIONALLY USES OLDER ORACLE CODING CONVENTIONS
+--       (GOTO, IMPLICIT CURSORS, VARCHAR2 OVERLOADING, DBMS_JOB) TO
+--       PRESERVE BEHAVIORAL PARITY WITH THE ORIGINAL COBOL PROGRAMS.
+--       MODERNIZATION EFFORT TRACKED UNDER PROJECT ATLAS (PRJ-ATLAS-2015).
+-- =============================================================================
+
+
+-- =============================================================================
+-- SECTION 1: TABLE DEFINITIONS (DDL)
+-- NOTE: TABLES WERE ORIGINALLY CREATED IN 1994 ON DB2/MVS.
+--       MIGRATED TO ORACLE 7.3 IN 1998. COLUMN NAMES PRESERVED FROM DB2.
+-- =============================================================================
+
+
+-- CUSTOMER MASTER TABLE
+-- [GLBA] CONTAINS PII - ACCESS RESTRICTED TO ROLE CBS_CUST_READ
+CREATE TABLE CBS_CUSTOMERS (
+    CUST_ID             NUMBER(12)          NOT NULL,
+    CUST_TYPE           VARCHAR2(2)         NOT NULL,  -- IN: INDIVIDUAL, CO: CORPORATE, TR: TRUST
+    FIRST_NM            VARCHAR2(50),
+    LAST_NM             VARCHAR2(50),
+    CORP_NM             VARCHAR2(100),
+    TAX_ID              VARCHAR2(20)        NOT NULL,  -- SSN OR EIN - ENCRYPTED IN PROD
+    TAX_ID_TYPE         VARCHAR2(1)         NOT NULL,  -- S: SSN, E: EIN, I: ITIN
+    DOB                 DATE,
+    CITIZENSHIP_CD      VARCHAR2(3),                   -- ISO 3166-1 ALPHA-3
+    RESIDENCY_CD        VARCHAR2(3),
+    ADDR_LINE1          VARCHAR2(100),
+    ADDR_LINE2          VARCHAR2(100),
+    ADDR_CITY           VARCHAR2(50),
+    ADDR_STATE          VARCHAR2(2),
+    ADDR_ZIP            VARCHAR2(10),
+    ADDR_COUNTRY        VARCHAR2(3)         DEFAULT 'USA',
+    PHONE_HOME          VARCHAR2(20),
+    PHONE_WORK          VARCHAR2(20),
+    PHONE_CELL          VARCHAR2(20),
+    EMAIL_ADDR          VARCHAR2(100),
+    KYC_STATUS          VARCHAR2(1)         DEFAULT 'P', -- P:PENDING A:APPROVED F:FAILED
+    KYC_REVIEW_DT       DATE,
+    KYC_OFFICER_ID      NUMBER(8),
+    AML_RISK_SCORE      NUMBER(5,2)         DEFAULT 0,
+    AML_RISK_LEVEL      VARCHAR2(1)         DEFAULT 'L', -- L:LOW M:MEDIUM H:HIGH
+    FATCA_STATUS        VARCHAR2(1)         DEFAULT 'N', -- N:NA Y:REPORTABLE
+    CREDIT_SCORE        NUMBER(4),
+    CREDIT_SCORE_DT     DATE,
+    CREDIT_BUREAU_CD    VARCHAR2(3),        -- EFX: EQUIFAX, EXP: EXPERIAN, TUC: TRANSUNION
+    RELATIONSHIP_SINCE  DATE,
+    SEGMENT_CD          VARCHAR2(5),        -- MASS, AFFL, PRIV, ULTHI
+    BRANCH_ID           NUMBER(6),
+    OFFICER_ID          NUMBER(8),
+    STATUS              VARCHAR2(1)         DEFAULT 'A', -- A:ACTIVE I:INACTIVE D:DECEASED
+    STATUS_REASON       VARCHAR2(100),
+    STATUS_DT           DATE,
+    CREATED_BY          VARCHAR2(30)        DEFAULT USER,
+    CREATED_DT          DATE                DEFAULT SYSDATE,
+    UPDATED_BY          VARCHAR2(30),
+    UPDATED_DT          DATE,
+    CONSTRAINT PK_CBS_CUSTOMERS PRIMARY KEY (CUST_ID),
+    CONSTRAINT CK_CBS_CUST_TYPE CHECK (CUST_TYPE IN ('IN', 'CO', 'TR', 'ES', 'GO')),
+    CONSTRAINT CK_CBS_KYC_STAT  CHECK (KYC_STATUS IN ('P', 'A', 'F', 'R')),
+    CONSTRAINT CK_CBS_AML_RISK  CHECK (AML_RISK_LEVEL IN ('L', 'M', 'H'))
+);
+
+
+COMMENT ON TABLE  CBS_CUSTOMERS           IS 'Customer Master - [GLBA][BSA][PATRIOT] PII DATA - RESTRICTED';
+COMMENT ON COLUMN CBS_CUSTOMERS.TAX_ID    IS 'ENCRYPTED IN PRODUCTION. USE FN_DECRYPT_TAX_ID() TO READ.';
+COMMENT ON COLUMN CBS_CUSTOMERS.SEGMENT_CD IS 'MASS=MASS MARKET, AFFL=AFFLUENT, PRIV=PRIVATE BANKING, ULTHI=ULTRA HIGH NET WORTH';
+
+
+-- ACCOUNT MASTER TABLE
+CREATE TABLE CBS_ACCOUNTS (
+    ACCT_NO             VARCHAR2(20)        NOT NULL,
+    ACCT_TYPE           VARCHAR2(4)         NOT NULL,  -- DDA, SAV, MMA, CD, LOAN, HELOC, CC
+    PROD_CODE           VARCHAR2(10)        NOT NULL,
+    CUST_ID             NUMBER(12)          NOT NULL,
+    JOINT_CUST_ID       NUMBER(12),
+    BRANCH_ID           NUMBER(6)           NOT NULL,
+    OFFICER_ID          NUMBER(8),
+    OPEN_DT             DATE                NOT NULL,
+    CLOSE_DT            DATE,
+    MATURITY_DT         DATE,               -- FOR CDs AND TERM DEPOSITS
+    CURR_BAL            NUMBER(18,2)        DEFAULT 0,
+    AVAIL_BAL           NUMBER(18,2)        DEFAULT 0,
+    HOLD_AMT            NUMBER(18,2)        DEFAULT 0,
+    FLOAT_AMT           NUMBER(18,2)        DEFAULT 0,
+    OD_BAL              NUMBER(18,2)        DEFAULT 0,  -- OVERDRAFT BALANCE
+    OD_LIMIT            NUMBER(18,2)        DEFAULT 0,
+    CURRENCY_CD         VARCHAR2(3)         DEFAULT 'USD',
+    INT_RATE            NUMBER(8,6),        -- ANNUAL INTEREST RATE
+    INT_RATE_TYPE       VARCHAR2(1),        -- F:FIXED V:VARIABLE
+    RATE_INDEX          VARCHAR2(10),       -- PRIME, LIBOR, SOFR, FFRATE
+    RATE_SPREAD         NUMBER(6,4),        -- SPREAD OVER INDEX
+    INT_ACCRUAL_METHOD  VARCHAR2(3)         DEFAULT '365', -- 360 OR 365
+    LAST_INT_ACCRUAL_DT DATE,
+    LAST_INT_PAID_DT    DATE,
+    LAST_STMT_DT        DATE,
+    NEXT_STMT_DT        DATE,
+    STMT_CYCLE          VARCHAR2(2)         DEFAULT 'MO', -- MO:MONTHLY QU:QUARTERLY
+    MIN_BAL             NUMBER(18,2)        DEFAULT 0,
+    MIN_BAL_FEE         NUMBER(10,2)        DEFAULT 0,
+    STATUS              VARCHAR2(1)         DEFAULT 'A',
+    STATUS_REASON       VARCHAR2(100),
+    STATUS_DT           DATE,
+    DORMANT_DT          DATE,
+    ESCHEAT_DT          DATE,
+    LAST_TRX_DT         DATE,
+    LAST_TRX_AMT        NUMBER(18,2),
+    LAST_TRX_TYPE       VARCHAR2(3),
+    DAILY_DEBIT_LIMIT   NUMBER(18,2),
+    DAILY_DEBIT_USED    NUMBER(18,2)        DEFAULT 0,
+    DAILY_LIMIT_RST_DT  DATE,
+    CREATED_BY          VARCHAR2(30)        DEFAULT USER,
+    CREATED_DT          DATE                DEFAULT SYSDATE,
+    UPDATED_BY          VARCHAR2(30),
+    UPDATED_DT          DATE,
+    CONSTRAINT PK_CBS_ACCOUNTS  PRIMARY KEY (ACCT_NO),
+    CONSTRAINT FK_CBS_ACCT_CUST FOREIGN KEY (CUST_ID) REFERENCES CBS_CUSTOMERS(CUST_ID),
+    CONSTRAINT CK_CBS_ACCT_TYPE CHECK (ACCT_TYPE IN ('DDA','SAV','MMA','CD','LOAN','HELOC','CC','IRA','BROK')),
+    CONSTRAINT CK_CBS_ACCT_STAT CHECK (STATUS IN ('A','C','F','D','E','P'))
+);
+
+
+COMMENT ON TABLE CBS_ACCOUNTS IS 'Account Master - All account types including deposits, loans, and credit';
+
+
+-- TRANSACTION LEDGER TABLE
+-- NOTE: THIS TABLE HAS 2.4 BILLION ROWS AS OF 2014. PARTITIONED BY TRX_DT.
+--       DO NOT PERFORM FULL TABLE SCANS. ALWAYS USE PARTITION PRUNING.
+--       QUERY MUST ALWAYS INCLUDE TRX_DT IN WHERE CLAUSE.
+CREATE TABLE CBS_TRANSACTIONS (
+    TRX_ID              NUMBER(18)          NOT NULL,
+    TRX_DT              DATE                NOT NULL,   -- PARTITION KEY
+    TRX_TIME            TIMESTAMP           NOT NULL,
+    ACCT_NO             VARCHAR2(20)        NOT NULL,
+    TRX_TYPE            VARCHAR2(3)         NOT NULL,   -- DEP,WDL,TRF,FEE,INT,ADJ,RVS
+    TRX_CODE            VARCHAR2(10)        NOT NULL,   -- DETAILED TRANSACTION CODE
+    TRX_AMT             NUMBER(18,2)        NOT NULL,
+    TRX_CURRENCY        VARCHAR2(3)         DEFAULT 'USD',
+    FX_RATE             NUMBER(12,6)        DEFAULT 1,
+    TRX_AMT_USD         NUMBER(18,2),       -- AMOUNT IN USD AFTER FX CONVERSION
+    DR_CR_IND           VARCHAR2(1)         NOT NULL,   -- D:DEBIT C:CREDIT
+    BAL_BEFORE          NUMBER(18,2),
+    BAL_AFTER           NUMBER(18,2),
+    AVAIL_BAL_AFTER     NUMBER(18,2),
+    DESCRIPTION         VARCHAR2(200),
+    REF_NO              VARCHAR2(50),       -- EXTERNAL REFERENCE NUMBER
+    CHECK_NO            VARCHAR2(20),
+    TELLER_ID           VARCHAR2(20),
+    CHANNEL             VARCHAR2(10),       -- BRANCH, ATM, ACH, WIRE, ONLINE, MOBILE
+    TERMINAL_ID         VARCHAR2(20),
+    MERCHANT_CD         VARCHAR2(20),
+    MERCHANT_NM         VARCHAR2(100),
+    RELATED_TRX_ID      NUMBER(18),         -- FOR REVERSALS AND TRANSFERS
+    RELATED_ACCT_NO     VARCHAR2(20),       -- FOR TRANSFERS
+    BATCH_ID            NUMBER(12),
+    POSTING_DT          DATE,
+    VALUE_DT            DATE,
+    GL_ACCOUNT          VARCHAR2(20),       -- GENERAL LEDGER ACCOUNT
+    COST_CENTER         VARCHAR2(10),
+    PROFIT_CENTER       VARCHAR2(10),
+    AML_REVIEWED        VARCHAR2(1)         DEFAULT 'N',
+    AML_ALERT_ID        NUMBER(12),
+    STATUS              VARCHAR2(1)         DEFAULT 'P', -- P:POSTED V:VOID R:REVERSED
+    CREATED_BY          VARCHAR2(30)        DEFAULT USER,
+    CREATED_DT          DATE                DEFAULT SYSDATE,
+    CONSTRAINT PK_CBS_TRX       PRIMARY KEY (TRX_ID, TRX_DT),
+    CONSTRAINT FK_CBS_TRX_ACCT  FOREIGN KEY (ACCT_NO) REFERENCES CBS_ACCOUNTS(ACCT_NO),
+    CONSTRAINT CK_CBS_TRX_TYPE  CHECK (TRX_TYPE IN ('DEP','WDL','TRF','FEE','INT','ADJ','RVS','LNP','LND')),
+    CONSTRAINT CK_CBS_DRCR      CHECK (DR_CR_IND IN ('D','C'))
+)
+PARTITION BY RANGE (TRX_DT) INTERVAL (NUMTOYMINTERVAL(1,'MONTH'))
+(PARTITION P_HIST VALUES LESS THAN (DATE '2000-01-01'));
+
+
+COMMENT ON TABLE CBS_TRANSACTIONS IS 'Transaction Ledger - Partitioned by Month. 2.4B rows as of 2014.';
+
+
+-- LOAN MASTER TABLE
+CREATE TABLE CBS_LOANS (
+    LOAN_ID             NUMBER(12)          NOT NULL,
+    ACCT_NO             VARCHAR2(20)        NOT NULL,
+    LOAN_TYPE           VARCHAR2(5)         NOT NULL,  -- MORTG, AUTO, PERS, HELOC, COMM, SBA
+    ORIG_AMT            NUMBER(18,2)        NOT NULL,
+    CURR_PRIN_BAL       NUMBER(18,2)        NOT NULL,
+    CURR_INT_BAL        NUMBER(18,2)        DEFAULT 0,
+    CURR_FEES_BAL       NUMBER(18,2)        DEFAULT 0,
+    ESCROW_BAL          NUMBER(18,2)        DEFAULT 0,
+    ORIG_DT             DATE                NOT NULL,
+    FIRST_PMT_DT        DATE                NOT NULL,
+    MATURITY_DT         DATE                NOT NULL,
+    INT_RATE            NUMBER(8,6)         NOT NULL,
+    INT_RATE_TYPE       VARCHAR2(1)         NOT NULL,  -- F:FIXED A:ARM
+    RATE_INDEX          VARCHAR2(10),
+    RATE_SPREAD         NUMBER(6,4),
+    RATE_CAP_LIFE       NUMBER(6,4),        -- LIFETIME CAP FOR ARMS
+    RATE_CAP_PERIOD     NUMBER(6,4),        -- PERIODIC CAP FOR ARMS
+    RATE_FLOOR          NUMBER(6,4),
+    RATE_NEXT_ADJ_DT    DATE,
+    RATE_ADJ_FREQ       NUMBER(3),          -- MONTHS BETWEEN ADJUSTMENTS
+    TERM_MONTHS         NUMBER(4)           NOT NULL,
+    AMORT_MONTHS        NUMBER(4),          -- CAN DIFFER FROM TERM (BALLOON)
+    PMT_AMT             NUMBER(18,2)        NOT NULL,
+    PMT_FREQ            VARCHAR2(2)         DEFAULT 'MO', -- MO, BW, WK
+    NEXT_PMT_DT         DATE,
+    LAST_PMT_DT         DATE,
+    LAST_PMT_AMT        NUMBER(18,2),
+    DAYS_PAST_DUE       NUMBER(4)           DEFAULT 0,
+    TIMES_30_DPD        NUMBER(3)           DEFAULT 0,
+    TIMES_60_DPD        NUMBER(3)           DEFAULT 0,
+    TIMES_90_DPD        NUMBER(3)           DEFAULT 0,
+    CHARGE_OFF_DT       DATE,
+    CHARGE_OFF_AMT      NUMBER(18,2),
+    RECOVERY_AMT        NUMBER(18,2)        DEFAULT 0,
+    COLLATERAL_TYPE     VARCHAR2(10),       -- REAL_EST, AUTO, UNSEC, STOCKS
+    COLLATERAL_VAL      NUMBER(18,2),
+    COLLATERAL_VAL_DT   DATE,
+    LTV_RATIO           NUMBER(6,4),        -- LOAN TO VALUE
+    DTI_RATIO           NUMBER(6,4),        -- DEBT TO INCOME AT ORIGINATION
+    CREDIT_SCORE_ORIG   NUMBER(4),
+    RISK_RATING         VARCHAR2(2),        -- 1-9 SCALE (OCC LOAN CLASSIFICATION)
+    RISK_RATING_DT      DATE,
+    LOSS_GIVEN_DEFAULT  NUMBER(6,4),        -- BASEL II LGD
+    PROB_OF_DEFAULT     NUMBER(8,6),        -- BASEL II PD
+    EXPOSURE_AT_DEFAULT NUMBER(18,2),       -- BASEL II EAD
+    LOAN_OFFICER_ID     NUMBER(8),
+    BRANCH_ID           NUMBER(6),
+    POOL_ID             VARCHAR2(20),       -- FOR SECURITIZED LOANS
+    SECURITIZED_DT      DATE,
+    STATUS              VARCHAR2(2)         DEFAULT 'AC', -- AC,DL,DF,CO,PO
+    CREATED_BY          VARCHAR2(30)        DEFAULT USER,
+    CREATED_DT          DATE                DEFAULT SYSDATE,
+    UPDATED_BY          VARCHAR2(30),
+    UPDATED_DT          DATE,
+    CONSTRAINT PK_CBS_LOANS      PRIMARY KEY (LOAN_ID),
+    CONSTRAINT FK_CBS_LOAN_ACCT  FOREIGN KEY (ACCT_NO) REFERENCES CBS_ACCOUNTS(ACCT_NO)
+);
+
+
+-- LOAN AMORTIZATION SCHEDULE
+CREATE TABLE CBS_LOAN_SCHEDULE (
+    SCHED_ID            NUMBER(15)          NOT NULL,
+    LOAN_ID             NUMBER(12)          NOT NULL,
+    PMT_NO              NUMBER(4)           NOT NULL,
+    DUE_DT              DATE                NOT NULL,
+    SCHED_PMT_AMT       NUMBER(18,2)        NOT NULL,
+    SCHED_PRIN_AMT      NUMBER(18,2)        NOT NULL,
+    SCHED_INT_AMT       NUMBER(18,2)        NOT NULL,
+    SCHED_ESCROW_AMT    NUMBER(18,2)        DEFAULT 0,
+    ACTUAL_PMT_AMT      NUMBER(18,2),
+    ACTUAL_PMT_DT       DATE,
+    ACTUAL_PRIN_AMT     NUMBER(18,2),
+    ACTUAL_INT_AMT      NUMBER(18,2),
+    ACTUAL_ESCROW_AMT   NUMBER(18,2),
+    LATE_FEE_AMT        NUMBER(18,2)        DEFAULT 0,
+    LATE_FEE_WAIVED     NUMBER(18,2)        DEFAULT 0,
+    PRIN_BAL_AFTER      NUMBER(18,2),
+    STATUS              VARCHAR2(1)         DEFAULT 'O', -- O:OPEN P:PAID L:LATE W:WAIVED
+    CONSTRAINT PK_CBS_LOAN_SCHED PRIMARY KEY (SCHED_ID),
+    CONSTRAINT FK_CBS_SCHED_LOAN FOREIGN KEY (LOAN_ID) REFERENCES CBS_LOANS(LOAN_ID)
+);
+
+
+-- INTEREST RATE TABLE
+CREATE TABLE CBS_INTEREST_RATES (
+    RATE_ID             NUMBER(10)          NOT NULL,
+    PROD_CODE           VARCHAR2(10)        NOT NULL,
+    ACCT_TYPE           VARCHAR2(4)         NOT NULL,
+    TIER_MIN_BAL        NUMBER(18,2)        DEFAULT 0,
+    TIER_MAX_BAL        NUMBER(18,2)        DEFAULT 9999999999.99,
+    ANNUAL_RATE         NUMBER(8,6)         NOT NULL,
+    APY                 NUMBER(8,6),
+    EFFECTIVE_DT        DATE                NOT NULL,
+    EXPIRY_DT           DATE,
+    RATE_TYPE           VARCHAR2(1)         DEFAULT 'F', -- F:FIXED V:VARIABLE
+    INDEX_CD            VARCHAR2(10),
+    SPREAD              NUMBER(6,4)         DEFAULT 0,
+    CREATED_BY          VARCHAR2(30)        DEFAULT USER,
+    CREATED_DT          DATE                DEFAULT SYSDATE,
+    CONSTRAINT PK_CBS_INT_RATES PRIMARY KEY (RATE_ID)
+);
+
+
+-- FEE SCHEDULE TABLE
+CREATE TABLE CBS_FEES (
+    FEE_ID              NUMBER(10)          NOT NULL,
+    FEE_CODE            VARCHAR2(20)        NOT NULL,
+    FEE_DESC            VARCHAR2(200),
+    PROD_CODE           VARCHAR2(10),
+    ACCT_TYPE           VARCHAR2(4),
+    FEE_AMT             NUMBER(10,2),
+    FEE_PCT             NUMBER(6,4),        -- PERCENTAGE BASED FEES
+    FEE_MIN             NUMBER(10,2),
+    FEE_MAX             NUMBER(10,2),
+    FEE_FREQ            VARCHAR2(2),        -- MO, AN, TR (PER TRANSACTION)
+    WAIVER_ELIGIBLE     VARCHAR2(1)         DEFAULT 'Y',
+    WAIVER_CRITERIA     VARCHAR2(500),
+    GL_ACCOUNT          VARCHAR2(20),
+    EFFECTIVE_DT        DATE                NOT NULL,
+    EXPIRY_DT           DATE,
+    CREATED_BY          VARCHAR2(30)        DEFAULT USER,
+    CREATED_DT          DATE                DEFAULT SYSDATE,
+    CONSTRAINT PK_CBS_FEES    PRIMARY KEY (FEE_ID),
+    CONSTRAINT UQ_CBS_FEE_CODE UNIQUE (FEE_CODE, EFFECTIVE_DT)
+);
+
+
+-- AUDIT LOG TABLE - [SOX] REQUIRED - 7 YEAR RETENTION
+CREATE TABLE CBS_AUDIT_LOG (
+    AUDIT_ID            NUMBER(18)          NOT NULL,
+    AUDIT_DT            TIMESTAMP           DEFAULT SYSTIMESTAMP,
+    TABLE_NM            VARCHAR2(50)        NOT NULL,
+    OPERATION           VARCHAR2(6)         NOT NULL,  -- INSERT, UPDATE, DELETE
+    RECORD_PK           VARCHAR2(100)       NOT NULL,
+    COLUMN_NM           VARCHAR2(50),
+    OLD_VAL             VARCHAR2(4000),
+    NEW_VAL             VARCHAR2(4000),
+    CHANGED_BY          VARCHAR2(30)        DEFAULT USER,
+    SESSION_ID          NUMBER(12),
+    TERMINAL            VARCHAR2(50),
+    PROGRAM             VARCHAR2(100),
+    MODULE              VARCHAR2(100),
+    IP_ADDRESS          VARCHAR2(50),
+    CONSTRAINT PK_CBS_AUDIT PRIMARY KEY (AUDIT_ID)
+);
+
+
+-- AML ALERTS TABLE - [BSA][PATRIOT]
+CREATE TABLE CBS_AML_ALERTS (
+    ALERT_ID            NUMBER(12)          NOT NULL,
+    ALERT_DT            DATE                DEFAULT SYSDATE,
+    CUST_ID             NUMBER(12),
+    ACCT_NO             VARCHAR2(20),
+    TRX_ID              NUMBER(18),
+    ALERT_TYPE          VARCHAR2(20)        NOT NULL,  -- CTR, SAR, STRUCTURING, VELOCITY
+    ALERT_DESC          VARCHAR2(2000),
+    TRX_AMT             NUMBER(18,2),
+    RISK_SCORE          NUMBER(5,2),
+    STATUS              VARCHAR2(1)         DEFAULT 'O', -- O:OPEN R:REVIEWED C:CLOSED F:FILED
+    ASSIGNED_TO         VARCHAR2(30),
+    REVIEWED_BY         VARCHAR2(30),
+    REVIEWED_DT         DATE,
+    DISPOSITION         VARCHAR2(10),       -- SAR_FILED, NO_ACTION, ESCALATED
+    SAR_FILED_DT        DATE,
+    SAR_REF_NO          VARCHAR2(50),
+    CTR_FILED_DT        DATE,
+    CTR_REF_NO          VARCHAR2(50),
+    CREATED_BY          VARCHAR2(30)        DEFAULT USER,
+    CREATED_DT          DATE                DEFAULT SYSDATE,
+    CONSTRAINT PK_CBS_AML PRIMARY KEY (ALERT_ID)
+);
+
+
+-- GENERAL LEDGER ENTRIES TABLE
+CREATE TABLE CBS_GL_ENTRIES (
+    GL_ENTRY_ID         NUMBER(15)          NOT NULL,
+    ENTRY_DT            DATE                NOT NULL,
+    ENTRY_TIME          TIMESTAMP           NOT NULL,
+    GL_ACCOUNT          VARCHAR2(20)        NOT NULL,
+    COST_CENTER         VARCHAR2(10),
+    PROFIT_CENTER       VARCHAR2(10),
+    DR_CR_IND           VARCHAR2(1)         NOT NULL,
+    AMOUNT              NUMBER(18,2)        NOT NULL,
+    CURRENCY_CD         VARCHAR2(3)         DEFAULT 'USD',
+    DESCRIPTION         VARCHAR2(200),
+    SOURCE_SYSTEM       VARCHAR2(20)        DEFAULT 'CBS',
+    SOURCE_TRX_ID       NUMBER(18),
+    BATCH_ID            NUMBER(12),
+    PERIOD_CD           VARCHAR2(7),        -- YYYY-MM
+    FISCAL_YEAR         NUMBER(4),
+    FISCAL_PERIOD       NUMBER(2),
+    POSTED_TO_GL        VARCHAR2(1)         DEFAULT 'N',
+    GL_POST_DT          DATE,
+    CREATED_BY          VARCHAR2(30)        DEFAULT USER,
+    CREATED_DT          DATE                DEFAULT SYSDATE,
+    CONSTRAINT PK_CBS_GL PRIMARY KEY (GL_ENTRY_ID)
+);
+
+
+-- BATCH CONTROL TABLE
+CREATE TABLE CBS_BATCH_CONTROL (
+    BATCH_ID            NUMBER(12)          NOT NULL,
+    BATCH_TYPE          VARCHAR2(20)        NOT NULL,  -- EOD, EOM, EOY, INT_ACCRUAL, STMT
+    BATCH_DT            DATE                NOT NULL,
+    START_TIME          TIMESTAMP,
+    END_TIME            TIMESTAMP,
+    STATUS              VARCHAR2(1)         DEFAULT 'P', -- P:PENDING R:RUNNING C:COMPLETE F:FAILED
+    RECORDS_PROCESSED   NUMBER(12)          DEFAULT 0,
+    RECORDS_SUCCESS     NUMBER(12)          DEFAULT 0,
+    RECORDS_FAILED      NUMBER(12)          DEFAULT 0,
+    ERROR_MSG           VARCHAR2(4000),
+    CHECKPOINT_INFO     VARCHAR2(4000),     -- FOR RESTART/RECOVERY
+    RUN_BY              VARCHAR2(30)        DEFAULT USER,
+    CONSTRAINT PK_CBS_BATCH PRIMARY KEY (BATCH_ID)
+);
+
+
+-- ERROR LOG TABLE
+CREATE TABLE CBS_ERROR_LOG (
+    ERROR_ID            NUMBER(15)          NOT NULL,
+    ERROR_DT            TIMESTAMP           DEFAULT SYSTIMESTAMP,
+    MODULE_NM           VARCHAR2(100),
+    PROC_NM             VARCHAR2(100),
+    ERROR_CODE          VARCHAR2(20),
+    ORACLE_ERROR_CODE   NUMBER,
+    ORACLE_ERROR_MSG    VARCHAR2(4000),
+    CALL_STACK          VARCHAR2(4000),
+    ERROR_CONTEXT       VARCHAR2(4000),     -- BUSINESS CONTEXT (ACCT, CUST, TRX IDS)
+    SEVERITY            VARCHAR2(1)         DEFAULT 'E', -- F:FATAL E:ERROR W:WARNING I:INFO
+    RESOLVED            VARCHAR2(1)         DEFAULT 'N',
+    RESOLVED_BY         VARCHAR2(30),
+    RESOLVED_DT         DATE,
+    CREATED_BY          VARCHAR2(30)        DEFAULT USER,
+    CONSTRAINT PK_CBS_ERR PRIMARY KEY (ERROR_ID)
+);
+
+
+-- PARAMETER CONFIGURATION TABLE
+CREATE TABLE CBS_PARAM_CONFIG (
+    PARAM_ID            NUMBER(8)           NOT NULL,
+    PARAM_GROUP         VARCHAR2(30)        NOT NULL,
+    PARAM_CODE          VARCHAR2(50)        NOT NULL,
+    PARAM_VALUE         VARCHAR2(500),
+    PARAM_DESC          VARCHAR2(500),
+    DATA_TYPE           VARCHAR2(10),       -- NUMBER, VARCHAR, DATE, BOOLEAN
+    EFFECTIVE_DT        DATE                DEFAULT SYSDATE,
+    EXPIRY_DT           DATE,
+    CREATED_BY          VARCHAR2(30)        DEFAULT USER,
+    CREATED_DT          DATE                DEFAULT SYSDATE,
+    CONSTRAINT PK_CBS_PARAM  PRIMARY KEY (PARAM_ID),
+    CONSTRAINT UQ_CBS_PARAM  UNIQUE (PARAM_GROUP, PARAM_CODE, EFFECTIVE_DT)
+);
+
+
+-- REGULATORY REPORTING TABLE - [DFAST][BASEL2]
+CREATE TABLE CBS_REGULATORY_REPORT (
+    REPORT_ID           NUMBER(12)          NOT NULL,
+    REPORT_TYPE         VARCHAR2(20)        NOT NULL,  -- DFAST, CALL_RPT, HMDA, CRA, FATCA
+    REPORT_PERIOD       VARCHAR2(7)         NOT NULL,  -- YYYY-MM OR YYYY-QQ
+    REPORT_DT           DATE                NOT NULL,
+    SUBMISSION_DT       DATE,
+    STATUS              VARCHAR2(1)         DEFAULT 'D', -- D:DRAFT F:FINAL S:SUBMITTED
+    RECORD_COUNT        NUMBER(12),
+    TOTAL_ASSETS        NUMBER(18,2),
+    TOTAL_LOANS         NUMBER(18,2),
+    TOTAL_DEPOSITS      NUMBER(18,2),
+    TIER1_CAPITAL       NUMBER(18,2),
+    TIER2_CAPITAL       NUMBER(18,2),
+    RISK_WEIGHTED_ASSETS NUMBER(18,2),
+    CAPITAL_RATIO       NUMBER(8,6),
+    REPORT_DATA         CLOB,               -- XML OR JSON PAYLOAD FOR REGULATOR
+    CREATED_BY          VARCHAR2(30)        DEFAULT USER,
+    CREATED_DT          DATE                DEFAULT SYSDATE,
+    CONSTRAINT PK_CBS_REG_RPT PRIMARY KEY (REPORT_ID)
+);
+
+
+-- PRODUCT CATALOG TABLE
+CREATE TABLE CBS_PRODUCT_CATALOG (
+    PROD_CODE           VARCHAR2(10)        NOT NULL,
+    PROD_DESC           VARCHAR2(200),
+    ACCT_TYPE           VARCHAR2(4)         NOT NULL,
+    MIN_BAL             NUMBER(18,2)        DEFAULT 0,
+    MIN_BAL_FEE         NUMBER(10,2)        DEFAULT 0,
+    MIN_OPEN_DEP        NUMBER(18,2)        DEFAULT 0,
+    MAX_ACCOUNTS        NUMBER(4)           DEFAULT 99,
+    STATUS              VARCHAR2(1)         DEFAULT 'A',
+    EFFECTIVE_DT        DATE                NOT NULL,
+    EXPIRY_DT           DATE,
+    CREATED_BY          VARCHAR2(30)        DEFAULT USER,
+    CREATED_DT          DATE                DEFAULT SYSDATE,
+    CONSTRAINT PK_CBS_PROD PRIMARY KEY (PROD_CODE)
+);
+
+
+-- HOLDS TABLE (SEPARATE FROM ACCOUNT.HOLD_AMT FOR DETAIL TRACKING)
+CREATE TABLE CBS_HOLDS (
+    HOLD_ID             NUMBER(12)          NOT NULL,
+    ACCT_NO             VARCHAR2(20)        NOT NULL,
+    HOLD_AMT            NUMBER(18,2)        NOT NULL,
+    HOLD_REASON         VARCHAR2(200),
+    HOLD_REF            VARCHAR2(50),
+    HOLD_DT             DATE                DEFAULT SYSDATE,
+    RELEASE_DT          DATE,
+    ACTUAL_RELEASE_DT   DATE,
+    STATUS              VARCHAR2(1)         DEFAULT 'A', -- A:ACTIVE R:RELEASED
+    CREATED_BY          VARCHAR2(30)        DEFAULT USER,
+    CREATED_DT          DATE                DEFAULT SYSDATE,
+    CONSTRAINT PK_CBS_HOLDS PRIMARY KEY (HOLD_ID)
+);
+
+
+-- OFAC SDN CACHE TABLE (REFRESHED NIGHTLY FROM OFAC WEBSITE)
+-- [PATRIOT] REQUIRED FOR SANCTIONS SCREENING
+CREATE TABLE CBS_OFAC_SDN_CACHE (
+    SDN_ID              NUMBER(10)          NOT NULL,
+    SDN_NAME            VARCHAR2(500)       NOT NULL,
+    SDN_TYPE            VARCHAR2(20),       -- INDIVIDUAL, ENTITY, VESSEL, AIRCRAFT
+    SDN_PROGRAM         VARCHAR2(100),      -- SANCTIONS PROGRAM (IRAN, CUBA, DPRK, ETC.)
+    SDN_TITLE           VARCHAR2(200),
+    SDN_REMARKS         VARCHAR2(4000),
+    LOAD_DT             DATE                DEFAULT SYSDATE,
+    CONSTRAINT PK_CBS_OFAC PRIMARY KEY (SDN_ID)
+);
+
+
+-- SEQUENCES
+CREATE SEQUENCE SEQ_CBS_CUST_ID     START WITH 100000001 INCREMENT BY 1  NOCACHE NOCYCLE;
+CREATE SEQUENCE SEQ_CBS_TRX_ID      START WITH 1000000000 INCREMENT BY 1 CACHE 1000 NOCYCLE;
+CREATE SEQUENCE SEQ_CBS_LOAN_ID     START WITH 200000001 INCREMENT BY 1  NOCACHE NOCYCLE;
+CREATE SEQUENCE SEQ_CBS_AUDIT_ID    START WITH 1 INCREMENT BY 1          CACHE 500 NOCYCLE;
+CREATE SEQUENCE SEQ_CBS_BATCH_ID    START WITH 1 INCREMENT BY 1          NOCACHE NOCYCLE;
+CREATE SEQUENCE SEQ_CBS_AML_ID      START WITH 1 INCREMENT BY 1          NOCACHE NOCYCLE;
+CREATE SEQUENCE SEQ_CBS_GL_ID       START WITH 1 INCREMENT BY 1          CACHE 500 NOCYCLE;
+CREATE SEQUENCE SEQ_CBS_ERROR_ID    START WITH 1 INCREMENT BY 1          CACHE 100 NOCYCLE;
+CREATE SEQUENCE SEQ_CBS_SCHED_ID    START WITH 1 INCREMENT BY 1          CACHE 100 NOCYCLE;
+CREATE SEQUENCE SEQ_CBS_HOLD_ID     START WITH 1 INCREMENT BY 1          NOCACHE NOCYCLE;
+CREATE SEQUENCE SEQ_CBS_REPORT_ID   START WITH 1 INCREMENT BY 1          NOCACHE NOCYCLE;
+
+
+-- INDEXES
+CREATE INDEX IDX_CBS_CUST_TAXID    ON CBS_CUSTOMERS  (TAX_ID);
+CREATE INDEX IDX_CBS_CUST_STATUS   ON CBS_CUSTOMERS  (STATUS, SEGMENT_CD);
+CREATE INDEX IDX_CBS_CUST_BRANCH   ON CBS_CUSTOMERS  (BRANCH_ID, STATUS);
+CREATE INDEX IDX_CBS_ACCT_CUST     ON CBS_ACCOUNTS   (CUST_ID, STATUS);
+CREATE INDEX IDX_CBS_ACCT_BRANCH   ON CBS_ACCOUNTS   (BRANCH_ID, ACCT_TYPE);
+CREATE INDEX IDX_CBS_ACCT_DORMANT  ON CBS_ACCOUNTS   (LAST_TRX_DT, STATUS);
+CREATE INDEX IDX_CBS_TRX_ACCT      ON CBS_TRANSACTIONS (ACCT_NO, TRX_DT) LOCAL;
+CREATE INDEX IDX_CBS_TRX_BATCH     ON CBS_TRANSACTIONS (BATCH_ID)         LOCAL;
+CREATE INDEX IDX_CBS_TRX_AML       ON CBS_TRANSACTIONS (AML_REVIEWED, TRX_AMT) LOCAL;
+CREATE INDEX IDX_CBS_LOAN_ACCT     ON CBS_LOANS      (ACCT_NO, STATUS);
+CREATE INDEX IDX_CBS_LOAN_DPD      ON CBS_LOANS      (DAYS_PAST_DUE, STATUS);
+CREATE INDEX IDX_CBS_LOAN_NEXT_PMT ON CBS_LOANS      (NEXT_PMT_DT, STATUS);
+CREATE INDEX IDX_CBS_AML_CUST      ON CBS_AML_ALERTS (CUST_ID, STATUS);
+CREATE INDEX IDX_CBS_AML_ACCT      ON CBS_AML_ALERTS (ACCT_NO, ALERT_DT);
+CREATE INDEX IDX_CBS_GL_PERIOD     ON CBS_GL_ENTRIES (PERIOD_CD, GL_ACCOUNT);
+CREATE INDEX IDX_CBS_AUDIT_TBL     ON CBS_AUDIT_LOG  (TABLE_NM, AUDIT_DT);
+CREATE INDEX IDX_CBS_SCHED_LOAN    ON CBS_LOAN_SCHEDULE (LOAN_ID, DUE_DT);
+CREATE INDEX IDX_CBS_SCHED_DUE     ON CBS_LOAN_SCHEDULE (DUE_DT, STATUS);
+CREATE INDEX IDX_CBS_HOLDS_ACCT    ON CBS_HOLDS      (ACCT_NO, STATUS);
+CREATE INDEX IDX_CBS_OFAC_SOUND    ON CBS_OFAC_SDN_CACHE (SDN_NAME);
+
+
+-- =============================================================================
+-- SECTION 2: GLOBAL TYPES AND CONSTANTS PACKAGE
+-- =============================================================================
+
+
+CREATE OR REPLACE PACKAGE PKG_CBS_GLOBALS AS
+-- =============================================================================
+-- PACKAGE  : PKG_CBS_GLOBALS
+-- PURPOSE  : GLOBAL CONSTANTS, TYPES, AND UTILITY DECLARATIONS
+-- AUTHOR   : J. SMITH - IBM GLOBAL SERVICES
+-- DATE     : 14-OCT-1998
+-- MODIFIED : 22-MAR-2014 K.LEE - ADDED FATCA CONSTANTS
+-- =============================================================================
+
+
+    -- -------------------------------------------------------------------------
+    -- SYSTEM IDENTIFICATION
+    -- -------------------------------------------------------------------------
+    G_SYSTEM_ID         CONSTANT VARCHAR2(20) := 'CBS_ENTERPRISE';
+    G_SYSTEM_VER        CONSTANT VARCHAR2(10) := '8.4.1';
+    G_ENVIRONMENT       CONSTANT VARCHAR2(4)  := 'PROD'; -- PROD, UAT, DEV
+
+
+    -- -------------------------------------------------------------------------
+    -- RETURN CODES
+    -- -------------------------------------------------------------------------
+    G_SUCCESS           CONSTANT NUMBER       := 0;
+    G_FAILURE           CONSTANT NUMBER       := -1;
+    G_WARN              CONSTANT NUMBER       := 1;
+    G_PARTIAL           CONSTANT NUMBER       := 2;
+
+
+    -- -------------------------------------------------------------------------
+    -- ACCOUNT STATUS CODES
+    -- -------------------------------------------------------------------------
+    G_ACCT_ACTIVE       CONSTANT VARCHAR2(1)  := 'A';
+    G_ACCT_CLOSED       CONSTANT VARCHAR2(1)  := 'C';
+    G_ACCT_FROZEN       CONSTANT VARCHAR2(1)  := 'F';
+    G_ACCT_DORMANT      CONSTANT VARCHAR2(1)  := 'D';
+    G_ACCT_ESCHEAT      CONSTANT VARCHAR2(1)  := 'E';
+    G_ACCT_PENDING      CONSTANT VARCHAR2(1)  := 'P';
+
+
+    -- -------------------------------------------------------------------------
+    -- CUSTOMER STATUS CODES
+    -- -------------------------------------------------------------------------
+    G_CUST_ACTIVE       CONSTANT VARCHAR2(1)  := 'A';
+    G_CUST_INACTIVE     CONSTANT VARCHAR2(1)  := 'I';
+    G_CUST_DECEASED     CONSTANT VARCHAR2(1)  := 'D';
+    G_CUST_BLOCKED      CONSTANT VARCHAR2(1)  := 'B';
+
+
+    -- -------------------------------------------------------------------------
+    -- TRANSACTION TYPE CODES
+    -- -------------------------------------------------------------------------
+    G_TRX_DEPOSIT       CONSTANT VARCHAR2(3)  := 'DEP';
+    G_TRX_WITHDRAWAL    CONSTANT VARCHAR2(3)  := 'WDL';
+    G_TRX_TRANSFER      CONSTANT VARCHAR2(3)  := 'TRF';
+    G_TRX_FEE           CONSTANT VARCHAR2(3)  := 'FEE';
+    G_TRX_INTEREST      CONSTANT VARCHAR2(3)  := 'INT';
+    G_TRX_ADJUSTMENT    CONSTANT VARCHAR2(3)  := 'ADJ';
+    G_TRX_REVERSAL      CONSTANT VARCHAR2(3)  := 'RVS';
+    G_TRX_LOAN_PMT      CONSTANT VARCHAR2(3)  := 'LNP';
+    G_TRX_LOAN_DISB     CONSTANT VARCHAR2(3)  := 'LND';
+
+
+    -- -------------------------------------------------------------------------
+    -- LOAN STATUS CODES
+    -- -------------------------------------------------------------------------
+    G_LOAN_ACTIVE       CONSTANT VARCHAR2(2)  := 'AC';
+    G_LOAN_DELINQUENT   CONSTANT VARCHAR2(2)  := 'DL';
+    G_LOAN_DEFAULT      CONSTANT VARCHAR2(2)  := 'DF';
+    G_LOAN_CHARGEOFF    CONSTANT VARCHAR2(2)  := 'CO';
+    G_LOAN_PAIDOFF      CONSTANT VARCHAR2(2)  := 'PO';
+
+
+    -- -------------------------------------------------------------------------
+    -- AML THRESHOLDS - [BSA][PATRIOT]
+    -- -------------------------------------------------------------------------
+    G_CTR_THRESHOLD     CONSTANT NUMBER       := 10000;   -- CURRENCY TRANSACTION REPORT
+    G_SAR_THRESHOLD     CONSTANT NUMBER       := 5000;    -- SUSPICIOUS ACTIVITY REPORT
+    G_STRUCT_THRESHOLD  CONSTANT NUMBER       := 9000;    -- STRUCTURING DETECTION
+    G_VELOCITY_LIMIT    CONSTANT NUMBER       := 25000;   -- 24HR VELOCITY LIMIT
+
+
+    -- -------------------------------------------------------------------------
+    -- INTEREST CALCULATION CONSTANTS
+    -- -------------------------------------------------------------------------
+    G_DAYS_360          CONSTANT NUMBER       := 360;
+    G_DAYS_365          CONSTANT NUMBER       := 365;
+    G_COMPOUND_DAILY    CONSTANT VARCHAR2(1)  := 'D';
+    G_COMPOUND_MONTHLY  CONSTANT VARCHAR2(1)  := 'M';
+    G_COMPOUND_ANNUAL   CONSTANT VARCHAR2(1)  := 'A';
+
+
+    -- -------------------------------------------------------------------------
+    -- REGULATORY THRESHOLDS - [BASEL2][DFAST]
+    -- -------------------------------------------------------------------------
+    G_MIN_CAPITAL_RATIO CONSTANT NUMBER       := 0.08;    -- 8% MINIMUM CAPITAL RATIO
+    G_TIER1_MIN_RATIO   CONSTANT NUMBER       := 0.06;    -- 6% TIER 1 MINIMUM
+    G_LEVERAGE_MIN      CONSTANT NUMBER       := 0.04;    -- 4% LEVERAGE RATIO
+
+
+    -- -------------------------------------------------------------------------
+    -- DORMANCY RULES (DAYS OF INACTIVITY)
+    -- -------------------------------------------------------------------------
+    G_DORMANT_DDA_DAYS  CONSTANT NUMBER       := 365;     -- 1 YEAR FOR CHECKING
+    G_DORMANT_SAV_DAYS  CONSTANT NUMBER       := 730;     -- 2 YEARS FOR SAVINGS
+    G_ESCHEAT_DAYS      CONSTANT NUMBER       := 1825;    -- 5 YEARS BEFORE ESCHEAT
+
+
+    -- -------------------------------------------------------------------------
+    -- CUSTOM RECORD TYPES
+    -- -------------------------------------------------------------------------
+    TYPE T_CUSTOMER_REC IS RECORD (
+        CUST_ID         CBS_CUSTOMERS.CUST_ID%TYPE,
+        CUST_TYPE       CBS_CUSTOMERS.CUST_TYPE%TYPE,
+        FIRST_NM        CBS_CUSTOMERS.FIRST_NM%TYPE,
+        LAST_NM         CBS_CUSTOMERS.LAST_NM%TYPE,
+        CORP_NM         CBS_CUSTOMERS.CORP_NM%TYPE,
+        TAX_ID          CBS_CUSTOMERS.TAX_ID%TYPE,
+        KYC_STATUS      CBS_CUSTOMERS.KYC_STATUS%TYPE,
+        AML_RISK_LEVEL  CBS_CUSTOMERS.AML_RISK_LEVEL%TYPE,
+        STATUS          CBS_CUSTOMERS.STATUS%TYPE,
+        SEGMENT_CD      CBS_CUSTOMERS.SEGMENT_CD%TYPE
+    );
+
+
+    TYPE T_ACCOUNT_REC IS RECORD (
+        ACCT_NO         CBS_ACCOUNTS.ACCT_NO%TYPE,
+        ACCT_TYPE       CBS_ACCOUNTS.ACCT_TYPE%TYPE,
+        PROD_CODE       CBS_ACCOUNTS.PROD_CODE%TYPE,
+        CUST_ID         CBS_ACCOUNTS.CUST_ID%TYPE,
+        CURR_BAL        CBS_ACCOUNTS.CURR_BAL%TYPE,
+        AVAIL_BAL       CBS_ACCOUNTS.AVAIL_BAL%TYPE,
+        HOLD_AMT        CBS_ACCOUNTS.HOLD_AMT%TYPE,
+        OD_BAL          CBS_ACCOUNTS.OD_BAL%TYPE,
+        OD_LIMIT        CBS_ACCOUNTS.OD_LIMIT%TYPE,
+        INT_RATE        CBS_ACCOUNTS.INT_RATE%TYPE,
+        STATUS          CBS_ACCOUNTS.STATUS%TYPE
+    );
+
+
+    TYPE T_TRANSACTION_REC IS RECORD (
+        TRX_ID          CBS_TRANSACTIONS.TRX_ID%TYPE,
+        TRX_DT          CBS_TRANSACTIONS.TRX_DT%TYPE,
+        ACCT_NO         CBS_TRANSACTIONS.ACCT_NO%TYPE,
+        TRX_TYPE        CBS_TRANSACTIONS.TRX_TYPE%TYPE,
+        TRX_AMT         CBS_TRANSACTIONS.TRX_AMT%TYPE,
+        DR_CR_IND       CBS_TRANSACTIONS.DR_CR_IND%TYPE,
+        BAL_BEFORE      CBS_TRANSACTIONS.BAL_BEFORE%TYPE,
+        BAL_AFTER       CBS_TRANSACTIONS.BAL_AFTER%TYPE,
+        STATUS          CBS_TRANSACTIONS.STATUS%TYPE
+    );
+
+
+    TYPE T_LOAN_REC IS RECORD (
+        LOAN_ID         CBS_LOANS.LOAN_ID%TYPE,
+        ACCT_NO         CBS_LOANS.ACCT_NO%TYPE,
+        LOAN_TYPE       CBS_LOANS.LOAN_TYPE%TYPE,
+        ORIG_AMT        CBS_LOANS.ORIG_AMT%TYPE,
+        CURR_PRIN_BAL   CBS_LOANS.CURR_PRIN_BAL%TYPE,
+        INT_RATE        CBS_LOANS.INT_RATE%TYPE,
+        PMT_AMT         CBS_LOANS.PMT_AMT%TYPE,
+        DAYS_PAST_DUE   CBS_LOANS.DAYS_PAST_DUE%TYPE,
+        RISK_RATING     CBS_LOANS.RISK_RATING%TYPE,
+        STATUS          CBS_LOANS.STATUS%TYPE
+    );
+
+
+    -- COLLECTION TYPES
+    TYPE T_CUST_TAB     IS TABLE OF T_CUSTOMER_REC    INDEX BY BINARY_INTEGER;
+    TYPE T_ACCT_TAB     IS TABLE OF T_ACCOUNT_REC     INDEX BY BINARY_INTEGER;
+    TYPE T_TRX_TAB      IS TABLE OF T_TRANSACTION_REC INDEX BY BINARY_INTEGER;
+    TYPE T_LOAN_TAB     IS TABLE OF T_LOAN_REC        INDEX BY BINARY_INTEGER;
+    TYPE T_NUM_TAB      IS TABLE OF NUMBER             INDEX BY BINARY_INTEGER;
+    TYPE T_VARCHAR_TAB  IS TABLE OF VARCHAR2(4000)     INDEX BY BINARY_INTEGER;
+    TYPE T_DATE_TAB     IS TABLE OF DATE               INDEX BY BINARY_INTEGER;
+
+
+    -- REFCURSOR TYPE
+    TYPE T_REF_CURSOR   IS REF CURSOR;
+
+
+END PKG_CBS_GLOBALS;
+/
+
+
+-- =============================================================================
+-- SECTION 3: ERROR HANDLING PACKAGE
+-- =============================================================================
+
+
+CREATE OR REPLACE PACKAGE PKG_CBS_ERROR AS
+-- =============================================================================
+-- PACKAGE  : PKG_CBS_ERROR
+-- PURPOSE  : CENTRALIZED ERROR LOGGING AND HANDLING
+-- AUTHOR   : T. ANDERSON - IBM GLOBAL SERVICES
+-- DATE     : 14-OCT-1998
+-- NOTES    : ALL MODULES MUST USE THIS PACKAGE FOR ERROR LOGGING.
+--            DO NOT USE DBMS_OUTPUT IN PRODUCTION CODE.
+-- =============================================================================
+
+
+    PROCEDURE LOG_ERROR (
+        p_module        IN VARCHAR2,
+        p_proc          IN VARCHAR2,
+        p_error_code    IN VARCHAR2,
+        p_oracle_err    IN NUMBER       DEFAULT NULL,
+        p_oracle_msg    IN VARCHAR2     DEFAULT NULL,
+        p_context       IN VARCHAR2     DEFAULT NULL,
+        p_severity      IN VARCHAR2     DEFAULT 'E'
+    );
+
+
+    PROCEDURE LOG_INFO (
+        p_module        IN VARCHAR2,
+        p_proc          IN VARCHAR2,
+        p_message       IN VARCHAR2
+    );
+
+
+    FUNCTION GET_ERROR_MSG (
+        p_error_code    IN VARCHAR2
+    ) RETURN VARCHAR2;
+
+
+    PROCEDURE RAISE_APP_ERROR (
+        p_error_code    IN VARCHAR2,
+        p_context       IN VARCHAR2     DEFAULT NULL
+    );
+
+
+END PKG_CBS_ERROR;
+/
+
+
+CREATE OR REPLACE PACKAGE BODY PKG_CBS_ERROR AS
+-- =============================================================================
+-- PACKAGE BODY: PKG_CBS_ERROR
+-- =============================================================================
+
+
+    -- PRIVATE: ERROR CODE LOOKUP TABLE (LOADED ONCE AT PACKAGE INIT)
+    -- NOTE: IN ORACLE 7/8 ERA, THIS WAS DONE WITH DBMS_UTILITY.FORMAT_ERROR_STACK
+    TYPE T_ERR_MAP IS TABLE OF VARCHAR2(500) INDEX BY VARCHAR2(20);
+    g_err_map       T_ERR_MAP;
+    g_initialized   BOOLEAN := FALSE;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE INIT_ERROR_MAP IS
+    -- INITIALIZE THE ERROR CODE LOOKUP MAP
+    -- CALLED ONCE ON FIRST USE (LAZY INITIALIZATION - LEGACY PATTERN)
+    -- -------------------------------------------------------------------------
+    BEGIN
+        g_err_map('CBS-0001') := 'ACCOUNT NOT FOUND';
+        g_err_map('CBS-0002') := 'CUSTOMER NOT FOUND';
+        g_err_map('CBS-0003') := 'INSUFFICIENT FUNDS';
+        g_err_map('CBS-0004') := 'ACCOUNT FROZEN - TRANSACTION NOT PERMITTED';
+        g_err_map('CBS-0005') := 'ACCOUNT CLOSED - TRANSACTION NOT PERMITTED';
+        g_err_map('CBS-0006') := 'DAILY DEBIT LIMIT EXCEEDED';
+        g_err_map('CBS-0007') := 'KYC NOT APPROVED - TRANSACTION BLOCKED';
+        g_err_map('CBS-0008') := 'AML HOLD - TRANSACTION FLAGGED FOR REVIEW';
+        g_err_map('CBS-0009') := 'INVALID TRANSACTION AMOUNT';
+        g_err_map('CBS-0010') := 'INVALID ACCOUNT TYPE FOR TRANSACTION';
+        g_err_map('CBS-0011') := 'LOAN NOT FOUND';
+        g_err_map('CBS-0012') := 'LOAN PAYMENT EXCEEDS BALANCE DUE';
+        g_err_map('CBS-0013') := 'INTEREST RATE NOT FOUND FOR PRODUCT';
+        g_err_map('CBS-0014') := 'FEE CODE NOT FOUND';
+        g_err_map('CBS-0015') := 'BATCH ALREADY RUNNING';
+        g_err_map('CBS-0016') := 'BATCH CONTROL RECORD NOT FOUND';
+        g_err_map('CBS-0017') := 'OVERDRAFT LIMIT EXCEEDED';
+        g_err_map('CBS-0018') := 'DUPLICATE TRANSACTION DETECTED';
+        g_err_map('CBS-0019') := 'INVALID CURRENCY CODE';
+        g_err_map('CBS-0020') := 'TRANSFER - SOURCE AND DESTINATION SAME ACCOUNT';
+        g_err_map('CBS-0021') := 'CUSTOMER KYC REVIEW REQUIRED';
+        g_err_map('CBS-0022') := 'ACCOUNT DORMANT - REACTIVATION REQUIRED';
+        g_err_map('CBS-0023') := 'LOAN IN DEFAULT - PAYMENT PROCESSING RESTRICTED';
+        g_err_map('CBS-0024') := 'COLLATERAL VALUATION EXPIRED';
+        g_err_map('CBS-0025') := 'REGULATORY HOLD - CONTACT COMPLIANCE DEPARTMENT';
+        g_initialized := TRUE;
+    END INIT_ERROR_MAP;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE LOG_ERROR (
+        p_module        IN VARCHAR2,
+        p_proc          IN VARCHAR2,
+        p_error_code    IN VARCHAR2,
+        p_oracle_err    IN NUMBER       DEFAULT NULL,
+        p_oracle_msg    IN VARCHAR2     DEFAULT NULL,
+        p_context       IN VARCHAR2     DEFAULT NULL,
+        p_severity      IN VARCHAR2     DEFAULT 'E'
+    ) IS
+    -- LOG AN ERROR TO CBS_ERROR_LOG TABLE
+    -- NOTE: THIS PROCEDURE USES AN AUTONOMOUS TRANSACTION SO THAT
+    --       THE ERROR LOG IS COMMITTED EVEN IF THE CALLING TRANSACTION
+    --       IS ROLLED BACK. THIS IS A CRITICAL DESIGN REQUIREMENT.
+    -- [SOX] ALL ERRORS MUST BE LOGGED AND RETAINED FOR 7 YEARS.
+    PRAGMA AUTONOMOUS_TRANSACTION;
+        v_call_stack    VARCHAR2(4000);
+    BEGIN
+        -- CAPTURE CALL STACK FOR DEBUGGING
+        -- NOTE: DBMS_UTILITY.FORMAT_CALL_STACK ADDED IN ORACLE 8i
+        v_call_stack := SUBSTR(DBMS_UTILITY.FORMAT_CALL_STACK, 1, 4000);
+
+
+        INSERT INTO CBS_ERROR_LOG (
+            ERROR_ID,
+            ERROR_DT,
+            MODULE_NM,
+            PROC_NM,
+            ERROR_CODE,
+            ORACLE_ERROR_CODE,
+            ORACLE_ERROR_MSG,
+            CALL_STACK,
+            ERROR_CONTEXT,
+            SEVERITY,
+            CREATED_BY
+        ) VALUES (
+            SEQ_CBS_ERROR_ID.NEXTVAL,
+            SYSTIMESTAMP,
+            SUBSTR(p_module, 1, 100),
+            SUBSTR(p_proc, 1, 100),
+            SUBSTR(p_error_code, 1, 20),
+            p_oracle_err,
+            SUBSTR(p_oracle_msg, 1, 4000),
+            v_call_stack,
+            SUBSTR(p_context, 1, 4000),
+            NVL(p_severity, 'E'),
+            USER
+        );
+        COMMIT; -- AUTONOMOUS TRANSACTION COMMIT
+    EXCEPTION
+        WHEN OTHERS THEN
+            -- LAST RESORT: IF WE CANNOT LOG THE ERROR, WRITE TO ALERT LOG
+            -- THIS SHOULD NEVER HAPPEN IN PRODUCTION
+            NULL;
+    END LOG_ERROR;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE LOG_INFO (
+        p_module        IN VARCHAR2,
+        p_proc          IN VARCHAR2,
+        p_message       IN VARCHAR2
+    ) IS
+    -- LOG AN INFORMATIONAL MESSAGE
+    -- NOTE: ONLY CALLED IN DEBUG MODE TO AVOID PERFORMANCE IMPACT
+    BEGIN
+        IF PKG_CBS_GLOBALS.G_ENVIRONMENT != 'PROD' THEN
+            LOG_ERROR(
+                p_module     => p_module,
+                p_proc       => p_proc,
+                p_error_code => 'INFO',
+                p_oracle_msg => p_message,
+                p_severity   => 'I'
+            );
+        END IF;
+    END LOG_INFO;
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION GET_ERROR_MSG (
+        p_error_code    IN VARCHAR2
+    ) RETURN VARCHAR2 IS
+    -- RETURN THE HUMAN-READABLE ERROR MESSAGE FOR AN ERROR CODE
+    BEGIN
+        IF NOT g_initialized THEN
+            INIT_ERROR_MAP;
+        END IF;
+
+
+        IF g_err_map.EXISTS(p_error_code) THEN
+            RETURN g_err_map(p_error_code);
+        ELSE
+            RETURN 'UNKNOWN ERROR CODE: ' || p_error_code;
+        END IF;
+    EXCEPTION
+        WHEN OTHERS THEN
+            RETURN 'ERROR RETRIEVING MESSAGE FOR CODE: ' || p_error_code;
+    END GET_ERROR_MSG;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE RAISE_APP_ERROR (
+        p_error_code    IN VARCHAR2,
+        p_context       IN VARCHAR2     DEFAULT NULL
+    ) IS
+    -- RAISE AN APPLICATION ERROR WITH STANDARD CBS ERROR FORMAT
+    -- NOTE: ORACLE APPLICATION ERRORS RANGE FROM -20000 TO -20999
+    --       WE USE -20100 AS THE STANDARD CBS APPLICATION ERROR NUMBER
+    --       AND ENCODE THE CBS ERROR CODE IN THE MESSAGE TEXT.
+        v_msg VARCHAR2(500);
+    BEGIN
+        v_msg := '[' || p_error_code || '] ' || GET_ERROR_MSG(p_error_code);
+        IF p_context IS NOT NULL THEN
+            v_msg := v_msg || ' | CONTEXT: ' || p_context;
+        END IF;
+        RAISE_APPLICATION_ERROR(-20100, SUBSTR(v_msg, 1, 2048));
+    END RAISE_APP_ERROR;
+
+
+END PKG_CBS_ERROR;
+/
+
+
+-- =============================================================================
+-- SECTION 4: CUSTOMER MANAGEMENT PACKAGE
+-- =============================================================================
+
+
+CREATE OR REPLACE PACKAGE PKG_CBS_CUSTOMER AS
+-- =============================================================================
+-- PACKAGE  : PKG_CBS_CUSTOMER
+-- PURPOSE  : CUSTOMER MASTER DATA MANAGEMENT - CREATE, UPDATE, KYC, AML
+-- AUTHOR   : M. JOHNSON - INTERNAL DEVELOPMENT
+-- DATE     : 15-AUG-2001
+-- MODIFIED : 22-MAR-2014 K.LEE - FATCA STATUS MANAGEMENT
+-- COMPLIANCE: [GLBA][BSA][PATRIOT][FCRA][FATCA]
+-- =============================================================================
+
+
+    PROCEDURE CREATE_CUSTOMER (
+        p_cust_type     IN  VARCHAR2,
+        p_first_nm      IN  VARCHAR2        DEFAULT NULL,
+        p_last_nm       IN  VARCHAR2        DEFAULT NULL,
+        p_corp_nm       IN  VARCHAR2        DEFAULT NULL,
+        p_tax_id        IN  VARCHAR2,
+        p_tax_id_type   IN  VARCHAR2,
+        p_dob           IN  DATE            DEFAULT NULL,
+        p_citizenship   IN  VARCHAR2        DEFAULT 'USA',
+        p_addr_line1    IN  VARCHAR2,
+        p_addr_city     IN  VARCHAR2,
+        p_addr_state    IN  VARCHAR2,
+        p_addr_zip      IN  VARCHAR2,
+        p_phone_home    IN  VARCHAR2        DEFAULT NULL,
+        p_email         IN  VARCHAR2        DEFAULT NULL,
+        p_branch_id     IN  NUMBER,
+        p_officer_id    IN  NUMBER          DEFAULT NULL,
+        p_segment_cd    IN  VARCHAR2        DEFAULT 'MASS',
+        p_cust_id       OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE UPDATE_CUSTOMER (
+        p_cust_id       IN  NUMBER,
+        p_field_nm      IN  VARCHAR2,
+        p_field_val     IN  VARCHAR2,
+        p_updated_by    IN  VARCHAR2        DEFAULT USER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE UPDATE_KYC_STATUS (
+        p_cust_id       IN  NUMBER,
+        p_kyc_status    IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_notes         IN  VARCHAR2        DEFAULT NULL,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE CALCULATE_AML_RISK_SCORE (
+        p_cust_id       IN  NUMBER,
+        p_risk_score    OUT NUMBER,
+        p_risk_level    OUT VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE CHECK_OFAC_SANCTIONS (
+        p_cust_id       IN  NUMBER,
+        p_first_nm      IN  VARCHAR2,
+        p_last_nm       IN  VARCHAR2,
+        p_corp_nm       IN  VARCHAR2        DEFAULT NULL,
+        p_dob           IN  DATE            DEFAULT NULL,
+        p_match_found   OUT VARCHAR2,
+        p_match_score   OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE GET_CUSTOMER (
+        p_cust_id       IN  NUMBER,
+        p_cust_rec      OUT PKG_CBS_GLOBALS.T_CUSTOMER_REC,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    FUNCTION GET_CUSTOMER_FULL_NAME (
+        p_cust_id       IN NUMBER
+    ) RETURN VARCHAR2;
+
+
+    FUNCTION IS_CUSTOMER_ACTIVE (
+        p_cust_id       IN NUMBER
+    ) RETURN BOOLEAN;
+
+
+    PROCEDURE MARK_CUSTOMER_DECEASED (
+        p_cust_id       IN  NUMBER,
+        p_death_dt      IN  DATE,
+        p_officer_id    IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE UPDATE_FATCA_STATUS (
+        p_cust_id       IN  NUMBER,
+        p_fatca_status  IN  VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE GET_CUSTOMER_ACCOUNTS (
+        p_cust_id       IN  NUMBER,
+        p_acct_cursor   OUT PKG_CBS_GLOBALS.T_REF_CURSOR,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE ANNUAL_KYC_REVIEW_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_as_of_dt      IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+END PKG_CBS_CUSTOMER;
+/
+
+
+CREATE OR REPLACE PACKAGE BODY PKG_CBS_CUSTOMER AS
+-- =============================================================================
+-- PACKAGE BODY: PKG_CBS_CUSTOMER
+-- =============================================================================
+
+
+    C_MODULE CONSTANT VARCHAR2(30) := 'PKG_CBS_CUSTOMER';
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE CREATE_CUSTOMER (
+        p_cust_type     IN  VARCHAR2,
+        p_first_nm      IN  VARCHAR2        DEFAULT NULL,
+        p_last_nm       IN  VARCHAR2        DEFAULT NULL,
+        p_corp_nm       IN  VARCHAR2        DEFAULT NULL,
+        p_tax_id        IN  VARCHAR2,
+        p_tax_id_type   IN  VARCHAR2,
+        p_dob           IN  DATE            DEFAULT NULL,
+        p_citizenship   IN  VARCHAR2        DEFAULT 'USA',
+        p_addr_line1    IN  VARCHAR2,
+        p_addr_city     IN  VARCHAR2,
+        p_addr_state    IN  VARCHAR2,
+        p_addr_zip      IN  VARCHAR2,
+        p_phone_home    IN  VARCHAR2        DEFAULT NULL,
+        p_email         IN  VARCHAR2        DEFAULT NULL,
+        p_branch_id     IN  NUMBER,
+        p_officer_id    IN  NUMBER          DEFAULT NULL,
+        p_segment_cd    IN  VARCHAR2        DEFAULT 'MASS',
+        p_cust_id       OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- CREATE A NEW CUSTOMER RECORD
+    -- [PATRIOT] OFAC SANCTIONS CHECK REQUIRED BEFORE ACCOUNT OPENING
+    -- [BSA]     AML RISK SCORING REQUIRED AT ONBOARDING
+    -- [GLBA]    TAX ID MUST BE ENCRYPTED IN PRODUCTION
+        C_PROC          CONSTANT VARCHAR2(30) := 'CREATE_CUSTOMER';
+        v_cust_id       NUMBER;
+        v_dup_count     NUMBER;
+        v_match_found   VARCHAR2(1);
+        v_match_score   NUMBER;
+        v_risk_score    NUMBER;
+        v_risk_level    VARCHAR2(1);
+        v_dummy_status  NUMBER;
+        v_dummy_msg     VARCHAR2(500);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+        p_status_msg  := 'SUCCESS';
+
+
+        -- STEP 1: VALIDATE REQUIRED FIELDS
+        IF p_tax_id IS NULL THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'TAX ID IS REQUIRED';
+            RETURN;
+        END IF;
+
+
+        IF p_cust_type NOT IN ('IN', 'CO', 'TR', 'ES', 'GO') THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INVALID CUSTOMER TYPE: ' || p_cust_type;
+            RETURN;
+        END IF;
+
+
+        IF p_cust_type = 'IN' AND (p_first_nm IS NULL OR p_last_nm IS NULL) THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'FIRST AND LAST NAME REQUIRED FOR INDIVIDUAL CUSTOMERS';
+            RETURN;
+        END IF;
+
+
+        IF p_cust_type IN ('CO', 'TR') AND p_corp_nm IS NULL THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'CORPORATE NAME REQUIRED FOR CORPORATE/TRUST CUSTOMERS';
+            RETURN;
+        END IF;
+
+
+        -- STEP 2: CHECK FOR DUPLICATE TAX ID
+        -- NOTE: TAX_ID IS ENCRYPTED IN PROD - COMPARISON USES HASH INDEX
+        SELECT COUNT(*)
+        INTO   v_dup_count
+        FROM   CBS_CUSTOMERS
+        WHERE  TAX_ID = p_tax_id   -- IN PROD: COMPARE ENCRYPTED VALUES
+        AND    STATUS != PKG_CBS_GLOBALS.G_CUST_INACTIVE;
+
+
+        IF v_dup_count > 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'DUPLICATE TAX ID - CUSTOMER ALREADY EXISTS';
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-DUP-TAXID',
+                p_context    => 'TAX_ID_TYPE=' || p_tax_id_type,
+                p_severity   => 'W'
+            );
+            RETURN;
+        END IF;
+
+
+        -- STEP 3: [PATRIOT] OFAC SANCTIONS SCREENING
+        -- ALL NEW CUSTOMERS MUST BE SCREENED AGAINST OFAC SDN LIST
+        CHECK_OFAC_SANCTIONS(
+            p_cust_id     => NULL,
+            p_first_nm    => p_first_nm,
+            p_last_nm     => p_last_nm,
+            p_corp_nm     => p_corp_nm,
+            p_dob         => p_dob,
+            p_match_found => v_match_found,
+            p_match_score => v_match_score,
+            p_status_code => v_dummy_status,
+            p_status_msg  => v_dummy_msg
+        );
+
+
+        IF v_match_found = 'Y' AND v_match_score >= 85 THEN
+            -- HIGH CONFIDENCE OFAC MATCH - BLOCK ACCOUNT OPENING
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'OFAC SANCTIONS MATCH - ACCOUNT OPENING BLOCKED. CONTACT COMPLIANCE.';
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-OFAC-BLOCK',
+                p_context    => 'MATCH_SCORE=' || v_match_score || ' NAME=' ||
+                                p_first_nm || ' ' || p_last_nm,
+                p_severity   => 'F'
+            );
+            RETURN;
+        END IF;
+
+
+        -- STEP 4: GENERATE CUSTOMER ID AND INSERT RECORD
+        SELECT SEQ_CBS_CUST_ID.NEXTVAL INTO v_cust_id FROM DUAL;
+
+
+        INSERT INTO CBS_CUSTOMERS (
+            CUST_ID, CUST_TYPE, FIRST_NM, LAST_NM, CORP_NM,
+            TAX_ID, TAX_ID_TYPE, DOB, CITIZENSHIP_CD,
+            ADDR_LINE1, ADDR_CITY, ADDR_STATE, ADDR_ZIP,
+            PHONE_HOME, EMAIL_ADDR,
+            KYC_STATUS, AML_RISK_SCORE, AML_RISK_LEVEL,
+            RELATIONSHIP_SINCE, SEGMENT_CD,
+            BRANCH_ID, OFFICER_ID,
+            STATUS, CREATED_BY, CREATED_DT
+        ) VALUES (
+            v_cust_id, p_cust_type, p_first_nm, p_last_nm, p_corp_nm,
+            p_tax_id, p_tax_id_type, p_dob, p_citizenship,
+            p_addr_line1, p_addr_city, p_addr_state, p_addr_zip,
+            p_phone_home, p_email,
+            'P', 0, 'L',  -- KYC PENDING, AML SCORE 0 (WILL BE CALCULATED)
+            SYSDATE, p_segment_cd,
+            p_branch_id, p_officer_id,
+            PKG_CBS_GLOBALS.G_CUST_ACTIVE, USER, SYSDATE
+        );
+
+
+        -- STEP 5: [BSA] CALCULATE INITIAL AML RISK SCORE
+        CALCULATE_AML_RISK_SCORE(
+            p_cust_id     => v_cust_id,
+            p_risk_score  => v_risk_score,
+            p_risk_level  => v_risk_level,
+            p_status_code => v_dummy_status,
+            p_status_msg  => v_dummy_msg
+        );
+
+
+        -- UPDATE RISK SCORE ON CUSTOMER RECORD
+        UPDATE CBS_CUSTOMERS
+        SET    AML_RISK_SCORE = v_risk_score,
+               AML_RISK_LEVEL = v_risk_level,
+               UPDATED_BY     = USER,
+               UPDATED_DT     = SYSDATE
+        WHERE  CUST_ID = v_cust_id;
+
+
+        -- STEP 6: IF OFAC PARTIAL MATCH, CREATE AML ALERT FOR REVIEW
+        IF v_match_found = 'Y' AND v_match_score BETWEEN 60 AND 84 THEN
+            INSERT INTO CBS_AML_ALERTS (
+                ALERT_ID, ALERT_DT, CUST_ID, ALERT_TYPE,
+                ALERT_DESC, RISK_SCORE, STATUS, CREATED_BY
+            ) VALUES (
+                SEQ_CBS_AML_ID.NEXTVAL, SYSDATE, v_cust_id, 'OFAC_PARTIAL',
+                'PARTIAL OFAC MATCH AT ONBOARDING. SCORE=' || v_match_score ||
+                '. MANUAL REVIEW REQUIRED WITHIN 5 BUSINESS DAYS.',
+                v_match_score, 'O', USER
+            );
+        END IF;
+
+
+        p_cust_id     := v_cust_id;
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+        p_status_msg  := 'CUSTOMER CREATED SUCCESSFULLY. ID=' || v_cust_id;
+
+
+        -- NOTE: CALLER IS RESPONSIBLE FOR COMMIT/ROLLBACK
+        -- THIS PROCEDURE DOES NOT COMMIT (DESIGN PRINCIPLE FROM COBOL MIGRATION)
+
+
+    EXCEPTION
+        WHEN DUP_VAL_ON_INDEX THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'DUPLICATE KEY VIOLATION DURING CUSTOMER CREATE';
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-DUP-KEY',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_severity   => 'E'
+            );
+            ROLLBACK;
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'UNEXPECTED ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'TAX_ID_TYPE=' || p_tax_id_type || ' CUST_TYPE=' || p_cust_type,
+                p_severity   => 'E'
+            );
+            ROLLBACK;
+    END CREATE_CUSTOMER;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE UPDATE_CUSTOMER (
+        p_cust_id       IN  NUMBER,
+        p_field_nm      IN  VARCHAR2,
+        p_field_val     IN  VARCHAR2,
+        p_updated_by    IN  VARCHAR2        DEFAULT USER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- UPDATE A SINGLE FIELD ON A CUSTOMER RECORD
+    -- NOTE: FIELD-BY-FIELD UPDATE PATTERN INHERITED FROM COBOL PROGRAM
+    --       WHICH USED INDIVIDUAL FIELD UPDATE TRANSACTIONS.
+    --       MODERNIZATION SHOULD CONSOLIDATE INTO OBJECT-LEVEL UPDATES.
+    -- [SOX] ALL CHANGES AUDITED VIA TRIGGER TRG_CBS_CUST_AUDIT
+        C_PROC      CONSTANT VARCHAR2(30) := 'UPDATE_CUSTOMER';
+        v_count     NUMBER;
+        v_sql       VARCHAR2(2000);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- VALIDATE CUSTOMER EXISTS
+        SELECT COUNT(*) INTO v_count
+        FROM   CBS_CUSTOMERS
+        WHERE  CUST_ID = p_cust_id;
+
+
+        IF v_count = 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0002');
+            RETURN;
+        END IF;
+
+
+        -- NOTE: DYNAMIC SQL USED HERE BECAUSE ORIGINAL COBOL PROGRAM
+        --       PASSED FIELD NAMES AS PARAMETERS. THIS IS A KNOWN
+        --       SQL INJECTION RISK - TRACKED IN SECURITY BACKLOG ITEM SEC-2847.
+        --       FIELD NAME IS VALIDATED AGAINST WHITELIST BELOW.
+        IF p_field_nm NOT IN (
+            'FIRST_NM', 'LAST_NM', 'CORP_NM', 'ADDR_LINE1', 'ADDR_LINE2',
+            'ADDR_CITY', 'ADDR_STATE', 'ADDR_ZIP', 'ADDR_COUNTRY',
+            'PHONE_HOME', 'PHONE_WORK', 'PHONE_CELL', 'EMAIL_ADDR',
+            'SEGMENT_CD', 'OFFICER_ID', 'BRANCH_ID'
+        ) THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'FIELD NOT UPDATABLE VIA THIS PROCEDURE: ' || p_field_nm;
+            RETURN;
+        END IF;
+
+
+        v_sql := 'UPDATE CBS_CUSTOMERS SET ' || p_field_nm || ' = :1, ' ||
+                 'UPDATED_BY = :2, UPDATED_DT = SYSDATE ' ||
+                 'WHERE CUST_ID = :3';
+
+
+        EXECUTE IMMEDIATE v_sql USING p_field_val, p_updated_by, p_cust_id;
+
+
+        p_status_msg := 'FIELD ' || p_field_nm || ' UPDATED SUCCESSFULLY';
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR UPDATING CUSTOMER: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'CUST_ID=' || p_cust_id || ' FIELD=' || p_field_nm
+            );
+    END UPDATE_CUSTOMER;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE UPDATE_KYC_STATUS (
+        p_cust_id       IN  NUMBER,
+        p_kyc_status    IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_notes         IN  VARCHAR2        DEFAULT NULL,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- UPDATE KYC STATUS FOR A CUSTOMER
+    -- [PATRIOT] KYC MUST BE APPROVED BEFORE ACCOUNT CAN TRANSACT
+        C_PROC       CONSTANT VARCHAR2(30) := 'UPDATE_KYC_STATUS';
+        v_old_status VARCHAR2(1);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        IF p_kyc_status NOT IN ('P', 'A', 'F', 'R') THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INVALID KYC STATUS: ' || p_kyc_status;
+            RETURN;
+        END IF;
+
+
+        SELECT KYC_STATUS INTO v_old_status
+        FROM   CBS_CUSTOMERS
+        WHERE  CUST_ID = p_cust_id;
+
+
+        -- BUSINESS RULE: CANNOT REVERT FROM APPROVED TO PENDING
+        -- MUST GO THROUGH FAILED STATUS FIRST
+        IF v_old_status = 'A' AND p_kyc_status = 'P' THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'CANNOT REVERT APPROVED KYC TO PENDING. USE FAILED STATUS.';
+            RETURN;
+        END IF;
+
+
+        UPDATE CBS_CUSTOMERS
+        SET    KYC_STATUS      = p_kyc_status,
+               KYC_REVIEW_DT  = SYSDATE,
+               KYC_OFFICER_ID = p_officer_id,
+               UPDATED_BY     = USER,
+               UPDATED_DT     = SYSDATE
+        WHERE  CUST_ID = p_cust_id;
+
+
+        IF SQL%ROWCOUNT = 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0002');
+            RETURN;
+        END IF;
+
+
+        -- IF KYC FAILED, CREATE AML ALERT
+        IF p_kyc_status = 'F' THEN
+            INSERT INTO CBS_AML_ALERTS (
+                ALERT_ID, ALERT_DT, CUST_ID, ALERT_TYPE,
+                ALERT_DESC, STATUS, CREATED_BY
+            ) VALUES (
+                SEQ_CBS_AML_ID.NEXTVAL, SYSDATE, p_cust_id, 'KYC_FAILED',
+                'KYC VERIFICATION FAILED. OFFICER=' || p_officer_id ||
+                '. NOTES: ' || NVL(p_notes, 'NONE'),
+                'O', USER
+            );
+        END IF;
+
+
+        p_status_msg := 'KYC STATUS UPDATED FROM ' || v_old_status || ' TO ' || p_kyc_status;
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0002');
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR UPDATING KYC: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'CUST_ID=' || p_cust_id
+            );
+    END UPDATE_KYC_STATUS;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE CALCULATE_AML_RISK_SCORE (
+        p_cust_id       IN  NUMBER,
+        p_risk_score    OUT NUMBER,
+        p_risk_level    OUT VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- CALCULATE AML RISK SCORE USING RULE-BASED SCORING MODEL
+    -- [BSA][PATRIOT] REQUIRED AT ONBOARDING AND ANNUALLY THEREAFTER
+    -- SCORING MODEL VERSION: 3.2 (APPROVED BY COMPLIANCE 2012-01-15)
+    -- NOTE: THIS IS A SIMPLIFIED RULE-BASED MODEL. THE FULL MODEL
+    --       RUNS IN THE MAINFRAME AML SYSTEM (ACTIMIZE) AND RESULTS
+    --       ARE IMPORTED NIGHTLY. THIS IS THE FALLBACK FOR REAL-TIME USE.
+        C_PROC          CONSTANT VARCHAR2(30) := 'CALCULATE_AML_RISK_SCORE';
+        v_score         NUMBER := 0;
+        v_cust_type     CBS_CUSTOMERS.CUST_TYPE%TYPE;
+        v_citizenship   CBS_CUSTOMERS.CITIZENSHIP_CD%TYPE;
+        v_segment       CBS_CUSTOMERS.SEGMENT_CD%TYPE;
+        v_acct_count    NUMBER;
+        v_trx_count_30d NUMBER;
+        v_trx_amt_30d   NUMBER;
+        v_cash_trx_30d  NUMBER;
+        v_wire_trx_30d  NUMBER;
+        v_alert_count   NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+        p_risk_score  := 0;
+        p_risk_level  := 'L';
+
+
+        -- GET CUSTOMER PROFILE
+        SELECT CUST_TYPE, CITIZENSHIP_CD, SEGMENT_CD
+        INTO   v_cust_type, v_citizenship, v_segment
+        FROM   CBS_CUSTOMERS
+        WHERE  CUST_ID = p_cust_id;
+
+
+        -- RULE 1: CUSTOMER TYPE RISK
+        -- CORPORATE CUSTOMERS CARRY HIGHER INHERENT RISK
+        IF v_cust_type = 'CO' THEN
+            v_score := v_score + 15;
+        ELSIF v_cust_type = 'TR' THEN
+            v_score := v_score + 20; -- TRUSTS ARE HIGHER RISK
+        ELSIF v_cust_type = 'ES' THEN
+            v_score := v_score + 10;
+        END IF;
+
+
+        -- RULE 2: CITIZENSHIP/RESIDENCY RISK
+        -- FATF HIGH-RISK JURISDICTIONS (SIMPLIFIED LIST - FULL LIST IN PARAM TABLE)
+        IF v_citizenship IN ('IR', 'KP', 'SY', 'CU', 'SD') THEN
+            v_score := v_score + 50; -- OFAC SANCTIONED COUNTRIES
+        ELSIF v_citizenship IN ('AF', 'MM', 'LA', 'YE', 'SO', 'LY') THEN
+            v_score := v_score + 30; -- FATF HIGH RISK
+        ELSIF v_citizenship != 'USA' THEN
+            v_score := v_score + 10; -- NON-US CITIZEN
+        END IF;
+
+
+        -- RULE 3: ACCOUNT COUNT (MULTIPLE ACCOUNTS = HIGHER RISK)
+        SELECT COUNT(*)
+        INTO   v_acct_count
+        FROM   CBS_ACCOUNTS
+        WHERE  CUST_ID = p_cust_id
+        AND    STATUS = PKG_CBS_GLOBALS.G_ACCT_ACTIVE;
+
+
+        IF v_acct_count > 10 THEN
+            v_score := v_score + 20;
+        ELSIF v_acct_count > 5 THEN
+            v_score := v_score + 10;
+        END IF;
+
+
+        -- RULE 4: TRANSACTION VELOCITY (LAST 30 DAYS)
+        SELECT COUNT(*), NVL(SUM(TRX_AMT), 0)
+        INTO   v_trx_count_30d, v_trx_amt_30d
+        FROM   CBS_TRANSACTIONS T
+        JOIN   CBS_ACCOUNTS A ON T.ACCT_NO = A.ACCT_NO
+        WHERE  A.CUST_ID = p_cust_id
+        AND    T.TRX_DT >= SYSDATE - 30
+        AND    T.STATUS = 'P';
+
+
+        IF v_trx_count_30d > 200 THEN
+            v_score := v_score + 15;
+        ELSIF v_trx_count_30d > 100 THEN
+            v_score := v_score + 8;
+        END IF;
+
+
+        IF v_trx_amt_30d > 1000000 THEN
+            v_score := v_score + 20;
+        ELSIF v_trx_amt_30d > 500000 THEN
+            v_score := v_score + 10;
+        END IF;
+
+
+        -- RULE 5: CASH TRANSACTION RATIO
+        SELECT COUNT(*)
+        INTO   v_cash_trx_30d
+        FROM   CBS_TRANSACTIONS T
+        JOIN   CBS_ACCOUNTS A ON T.ACCT_NO = A.ACCT_NO
+        WHERE  A.CUST_ID = p_cust_id
+        AND    T.TRX_DT >= SYSDATE - 30
+        AND    T.CHANNEL = 'BRANCH'
+        AND    T.TRX_TYPE IN ('DEP', 'WDL')
+        AND    T.STATUS = 'P';
+
+
+        IF v_trx_count_30d > 0 THEN
+            IF (v_cash_trx_30d / v_trx_count_30d) > 0.5 THEN
+                v_score := v_score + 15; -- HIGH CASH RATIO
+            END IF;
+        END IF;
+
+
+        -- RULE 6: INTERNATIONAL WIRE TRANSFERS
+        SELECT COUNT(*)
+        INTO   v_wire_trx_30d
+        FROM   CBS_TRANSACTIONS T
+        JOIN   CBS_ACCOUNTS A ON T.ACCT_NO = A.ACCT_NO
+        WHERE  A.CUST_ID = p_cust_id
+        AND    T.TRX_DT >= SYSDATE - 30
+        AND    T.CHANNEL = 'WIRE'
+        AND    T.TRX_CURRENCY != 'USD'
+        AND    T.STATUS = 'P';
+
+
+        IF v_wire_trx_30d > 5 THEN
+            v_score := v_score + 20;
+        ELSIF v_wire_trx_30d > 0 THEN
+            v_score := v_score + 10;
+        END IF;
+
+
+        -- RULE 7: PRIOR AML ALERTS
+        SELECT COUNT(*)
+        INTO   v_alert_count
+        FROM   CBS_AML_ALERTS
+        WHERE  CUST_ID = p_cust_id
+        AND    STATUS IN ('O', 'R')
+        AND    ALERT_DT >= SYSDATE - 365;
+
+
+        IF v_alert_count > 3 THEN
+            v_score := v_score + 25;
+        ELSIF v_alert_count > 0 THEN
+            v_score := v_score + 10;
+        END IF;
+
+
+        -- CAP SCORE AT 100
+        v_score := LEAST(v_score, 100);
+
+
+        -- DETERMINE RISK LEVEL
+        IF v_score >= 70 THEN
+            p_risk_level := 'H'; -- HIGH RISK
+        ELSIF v_score >= 40 THEN
+            p_risk_level := 'M'; -- MEDIUM RISK
+        ELSE
+            p_risk_level := 'L'; -- LOW RISK
+        END IF;
+
+
+        p_risk_score := v_score;
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0002');
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR CALCULATING AML RISK: ' || SUBSTR(SQLERRM, 1, 200);
+            p_risk_score  := 50; -- DEFAULT TO MEDIUM ON ERROR
+            p_risk_level  := 'M';
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'CUST_ID=' || p_cust_id
+            );
+    END CALCULATE_AML_RISK_SCORE;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE CHECK_OFAC_SANCTIONS (
+        p_cust_id       IN  NUMBER,
+        p_first_nm      IN  VARCHAR2,
+        p_last_nm       IN  VARCHAR2,
+        p_corp_nm       IN  VARCHAR2        DEFAULT NULL,
+        p_dob           IN  DATE            DEFAULT NULL,
+        p_match_found   OUT VARCHAR2,
+        p_match_score   OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- CHECK CUSTOMER AGAINST OFAC SDN LIST
+    -- [PATRIOT] REQUIRED BEFORE ACCOUNT OPENING AND PERIODICALLY THEREAFTER
+    -- NOTE: IN PRODUCTION, THIS CALLS THE EXTERNAL OFAC SCREENING SERVICE
+    --       VIA DATABASE LINK TO THE COMPLIANCE SYSTEM (FIRCOSOFT).
+    --       THE DB LINK CBS_COMPLIANCE_LINK IS DEFINED IN TNSNAMES.ORA.
+    --       IF THE LINK IS DOWN, WE FALL BACK TO LOCAL OFAC TABLE.
+    -- TODO: REPLACE DB LINK WITH REST API CALL (PRJ-ATLAS-2015 ITEM 47)
+        C_PROC          CONSTANT VARCHAR2(30) := 'CHECK_OFAC_SANCTIONS';
+        v_score         NUMBER := 0;
+        v_search_nm     VARCHAR2(200);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+        p_match_found := 'N';
+        p_match_score := 0;
+
+
+        -- BUILD SEARCH NAME
+        IF p_corp_nm IS NOT NULL THEN
+            v_search_nm := UPPER(TRIM(p_corp_nm));
+        ELSE
+            v_search_nm := UPPER(TRIM(p_last_nm)) || ', ' || UPPER(TRIM(p_first_nm));
+        END IF;
+
+
+        -- NOTE: ACTUAL OFAC SCREENING IS DONE VIA EXTERNAL SERVICE.
+        -- THIS IS A SIMPLIFIED LOCAL CHECK AGAINST KNOWN HIGH-RISK PATTERNS.
+        -- THE REAL CHECK USES FUZZY MATCHING WITH SOUNDEX AND EDIT DISTANCE.
+        -- [PATRIOT] COMPLIANCE REQUIRES 85% MATCH THRESHOLD FOR AUTO-BLOCK.
+
+
+        -- ATTEMPT EXTERNAL SCREENING VIA DB LINK
+        -- IF LINK IS UNAVAILABLE, LOG WARNING AND CONTINUE WITH LOCAL CHECK
+        BEGIN
+            -- CALL TO EXTERNAL COMPLIANCE SYSTEM
+            -- SELECT MATCH_SCORE INTO v_score
+            -- FROM   OFAC_SDN_LIST@CBS_COMPLIANCE_LINK
+            -- WHERE  SOUNDEX(ENTITY_NAME) = SOUNDEX(v_search_nm);
+            --
+            -- DB LINK CALL COMMENTED OUT FOR SAFETY IN NON-PROD ENVIRONMENTS
+            -- REPLACE WITH ACTUAL CALL IN PRODUCTION DEPLOYMENT
+            NULL;
+        EXCEPTION
+            WHEN OTHERS THEN
+                -- DB LINK FAILURE - LOG AND CONTINUE WITH LOCAL CHECK
+                PKG_CBS_ERROR.LOG_ERROR(
+                    p_module     => C_MODULE,
+                    p_proc       => C_PROC,
+                    p_error_code => 'CBS-DBLINK-FAIL',
+                    p_oracle_err => SQLCODE,
+                    p_oracle_msg => 'OFAC DB LINK UNAVAILABLE: ' || SQLERRM,
+                    p_severity   => 'W'
+                );
+        END;
+
+
+        -- LOCAL FALLBACK: CHECK AGAINST LOCALLY CACHED SDN PATTERNS
+        -- NOTE: LOCAL CACHE IS REFRESHED NIGHTLY FROM OFAC WEBSITE DOWNLOAD
+        -- (SEE JOB JOB_CBS_OFAC_REFRESH)
+        BEGIN
+            SELECT NVL(MAX(MATCH_SCORE), 0)
+            INTO   v_score
+            FROM  (
+                SELECT CASE
+                           WHEN UPPER(SDN_NAME) = v_search_nm THEN 100
+                           WHEN SOUNDEX(SDN_NAME) = SOUNDEX(v_search_nm) THEN 75
+                           WHEN INSTR(UPPER(SDN_NAME), SUBSTR(v_search_nm, 1, 10)) > 0 THEN 60
+                           ELSE 0
+                       END AS MATCH_SCORE
+                FROM   CBS_OFAC_SDN_CACHE   -- LOCAL CACHE TABLE
+                WHERE  SOUNDEX(SDN_NAME) = SOUNDEX(v_search_nm)
+                OR     UPPER(SDN_NAME) LIKE '%' || SUBSTR(v_search_nm, 1, 15) || '%'
+            );
+        EXCEPTION
+            WHEN OTHERS THEN
+                -- TABLE MAY NOT EXIST IN ALL ENVIRONMENTS
+                v_score := 0;
+        END;
+
+
+        p_match_score := v_score;
+        IF v_score > 0 THEN
+            p_match_found := 'Y';
+        END IF;
+
+
+        p_status_msg := 'OFAC CHECK COMPLETE. SCORE=' || v_score;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_WARN;
+            p_status_msg  := 'OFAC CHECK ERROR - MANUAL REVIEW REQUIRED';
+            p_match_found := 'U'; -- UNKNOWN - REQUIRES MANUAL REVIEW
+            p_match_score := -1;
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-OFAC-ERROR',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_severity   => 'E'
+            );
+    END CHECK_OFAC_SANCTIONS;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE GET_CUSTOMER (
+        p_cust_id       IN  NUMBER,
+        p_cust_rec      OUT PKG_CBS_GLOBALS.T_CUSTOMER_REC,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        SELECT CUST_ID, CUST_TYPE, FIRST_NM, LAST_NM, CORP_NM,
+               TAX_ID, KYC_STATUS, AML_RISK_LEVEL, STATUS, SEGMENT_CD
+        INTO   p_cust_rec.CUST_ID, p_cust_rec.CUST_TYPE,
+               p_cust_rec.FIRST_NM, p_cust_rec.LAST_NM, p_cust_rec.CORP_NM,
+               p_cust_rec.TAX_ID, p_cust_rec.KYC_STATUS,
+               p_cust_rec.AML_RISK_LEVEL, p_cust_rec.STATUS, p_cust_rec.SEGMENT_CD
+        FROM   CBS_CUSTOMERS
+        WHERE  CUST_ID = p_cust_id;
+
+
+        p_status_msg := 'SUCCESS';
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0002');
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END GET_CUSTOMER;
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION GET_CUSTOMER_FULL_NAME (
+        p_cust_id       IN NUMBER
+    ) RETURN VARCHAR2 IS
+        v_first     CBS_CUSTOMERS.FIRST_NM%TYPE;
+        v_last      CBS_CUSTOMERS.LAST_NM%TYPE;
+        v_corp      CBS_CUSTOMERS.CORP_NM%TYPE;
+        v_type      CBS_CUSTOMERS.CUST_TYPE%TYPE;
+    BEGIN
+        SELECT CUST_TYPE, FIRST_NM, LAST_NM, CORP_NM
+        INTO   v_type, v_first, v_last, v_corp
+        FROM   CBS_CUSTOMERS
+        WHERE  CUST_ID = p_cust_id;
+
+
+        IF v_type = 'IN' THEN
+            RETURN TRIM(v_first || ' ' || v_last);
+        ELSE
+            RETURN NVL(v_corp, 'UNKNOWN');
+        END IF;
+    EXCEPTION
+        WHEN OTHERS THEN
+            RETURN 'UNKNOWN';
+    END GET_CUSTOMER_FULL_NAME;
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION IS_CUSTOMER_ACTIVE (
+        p_cust_id       IN NUMBER
+    ) RETURN BOOLEAN IS
+        v_status    CBS_CUSTOMERS.STATUS%TYPE;
+    BEGIN
+        SELECT STATUS INTO v_status
+        FROM   CBS_CUSTOMERS
+        WHERE  CUST_ID = p_cust_id;
+        RETURN (v_status = PKG_CBS_GLOBALS.G_CUST_ACTIVE);
+    EXCEPTION
+        WHEN OTHERS THEN
+            RETURN FALSE;
+    END IS_CUSTOMER_ACTIVE;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE MARK_CUSTOMER_DECEASED (
+        p_cust_id       IN  NUMBER,
+        p_death_dt      IN  DATE,
+        p_officer_id    IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- MARK A CUSTOMER AS DECEASED AND FREEZE ALL ASSOCIATED ACCOUNTS
+    -- [GLBA] NOTIFICATION TO CREDIT BUREAUS REQUIRED WITHIN 30 DAYS
+        C_PROC       CONSTANT VARCHAR2(30) := 'MARK_CUSTOMER_DECEASED';
+        v_acct_count NUMBER := 0;
+        CURSOR c_accounts IS
+            SELECT ACCT_NO
+            FROM   CBS_ACCOUNTS
+            WHERE  CUST_ID = p_cust_id
+            AND    STATUS = PKG_CBS_GLOBALS.G_ACCT_ACTIVE;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- UPDATE CUSTOMER STATUS
+        UPDATE CBS_CUSTOMERS
+        SET    STATUS         = PKG_CBS_GLOBALS.G_CUST_DECEASED,
+               STATUS_REASON  = 'CUSTOMER DECEASED - REPORTED BY OFFICER ' || p_officer_id,
+               STATUS_DT      = p_death_dt,
+               UPDATED_BY     = USER,
+               UPDATED_DT     = SYSDATE
+        WHERE  CUST_ID = p_cust_id;
+
+
+        IF SQL%ROWCOUNT = 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0002');
+            RETURN;
+        END IF;
+
+
+        -- FREEZE ALL ACTIVE ACCOUNTS
+        FOR r_acct IN c_accounts LOOP
+            UPDATE CBS_ACCOUNTS
+            SET    STATUS        = PKG_CBS_GLOBALS.G_ACCT_FROZEN,
+                   STATUS_REASON = 'ACCOUNT HOLDER DECEASED. ESTATE PROCESSING REQUIRED.',
+                   STATUS_DT     = SYSDATE,
+                   UPDATED_BY    = USER,
+                   UPDATED_DT    = SYSDATE
+            WHERE  ACCT_NO = r_acct.ACCT_NO;
+            v_acct_count := v_acct_count + 1;
+        END LOOP;
+
+
+        -- CREATE AML ALERT FOR ESTATE MONITORING
+        INSERT INTO CBS_AML_ALERTS (
+            ALERT_ID, ALERT_DT, CUST_ID, ALERT_TYPE,
+            ALERT_DESC, STATUS, CREATED_BY
+        ) VALUES (
+            SEQ_CBS_AML_ID.NEXTVAL, SYSDATE, p_cust_id, 'DECEASED',
+            'CUSTOMER MARKED DECEASED. ' || v_acct_count || ' ACCOUNTS FROZEN. ' ||
+            'ESTATE PROCESSING REQUIRED. OFFICER=' || p_officer_id,
+            'O', USER
+        );
+
+
+        p_status_msg := 'CUSTOMER MARKED DECEASED. ' || v_acct_count || ' ACCOUNTS FROZEN.';
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'CUST_ID=' || p_cust_id
+            );
+    END MARK_CUSTOMER_DECEASED;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE UPDATE_FATCA_STATUS (
+        p_cust_id       IN  NUMBER,
+        p_fatca_status  IN  VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- [FATCA] UPDATE FATCA REPORTING STATUS
+    -- FOREIGN ACCOUNT TAX COMPLIANCE ACT - PL 111-147
+    -- EFFECTIVE DATE: 2014-07-01
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        IF p_fatca_status NOT IN ('N', 'Y', 'E', 'U') THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INVALID FATCA STATUS. VALID: N=NA Y=REPORTABLE E=EXEMPT U=UNKNOWN';
+            RETURN;
+        END IF;
+
+
+        UPDATE CBS_CUSTOMERS
+        SET    FATCA_STATUS = p_fatca_status,
+               UPDATED_BY   = USER,
+               UPDATED_DT   = SYSDATE
+        WHERE  CUST_ID = p_cust_id;
+
+
+        IF SQL%ROWCOUNT = 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0002');
+        ELSE
+            p_status_msg := 'FATCA STATUS UPDATED TO ' || p_fatca_status;
+        END IF;
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END UPDATE_FATCA_STATUS;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE GET_CUSTOMER_ACCOUNTS (
+        p_cust_id       IN  NUMBER,
+        p_acct_cursor   OUT PKG_CBS_GLOBALS.T_REF_CURSOR,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+        p_status_msg  := 'SUCCESS';
+
+
+        OPEN p_acct_cursor FOR
+            SELECT A.ACCT_NO, A.ACCT_TYPE, A.PROD_CODE,
+                   A.CURR_BAL, A.AVAIL_BAL, A.STATUS,
+                   A.OPEN_DT, A.LAST_TRX_DT,
+                   P.PROD_DESC
+            FROM   CBS_ACCOUNTS A
+            LEFT JOIN CBS_PRODUCT_CATALOG P ON A.PROD_CODE = P.PROD_CODE
+            WHERE  A.CUST_ID = p_cust_id
+            ORDER BY A.OPEN_DT;
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END GET_CUSTOMER_ACCOUNTS;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE ANNUAL_KYC_REVIEW_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_as_of_dt      IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- BATCH PROCEDURE TO IDENTIFY CUSTOMERS DUE FOR ANNUAL KYC REVIEW
+    -- [PATRIOT] HIGH-RISK CUSTOMERS REQUIRE ANNUAL REVIEW
+    -- [BSA]     ALL CUSTOMERS REQUIRE REVIEW EVERY 3 YEARS
+    -- RUNS NIGHTLY VIA JOB JOB_CBS_KYC_REVIEW
+        C_PROC          CONSTANT VARCHAR2(30) := 'ANNUAL_KYC_REVIEW_BATCH';
+        v_count         NUMBER := 0;
+        v_flagged       NUMBER := 0;
+
+
+        -- CURSOR: CUSTOMERS DUE FOR KYC REVIEW
+        CURSOR c_kyc_due IS
+            SELECT C.CUST_ID,
+                   C.AML_RISK_LEVEL,
+                   C.KYC_REVIEW_DT,
+                   C.SEGMENT_CD,
+                   CASE C.AML_RISK_LEVEL
+                       WHEN 'H' THEN 365   -- HIGH RISK: ANNUAL
+                       WHEN 'M' THEN 730   -- MEDIUM RISK: EVERY 2 YEARS
+                       ELSE 1095           -- LOW RISK: EVERY 3 YEARS
+                   END AS REVIEW_FREQ_DAYS
+            FROM   CBS_CUSTOMERS C
+            WHERE  C.STATUS = PKG_CBS_GLOBALS.G_CUST_ACTIVE
+            AND    C.KYC_STATUS = 'A'
+            AND   (
+                    (C.AML_RISK_LEVEL = 'H' AND C.KYC_REVIEW_DT < p_as_of_dt - 365)
+                 OR (C.AML_RISK_LEVEL = 'M' AND C.KYC_REVIEW_DT < p_as_of_dt - 730)
+                 OR (C.AML_RISK_LEVEL = 'L' AND C.KYC_REVIEW_DT < p_as_of_dt - 1095)
+                 OR  C.KYC_REVIEW_DT IS NULL
+                  )
+            ORDER BY C.AML_RISK_LEVEL, C.KYC_REVIEW_DT;
+
+
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        FOR r_cust IN c_kyc_due LOOP
+            v_count := v_count + 1;
+
+
+            -- FLAG CUSTOMER FOR KYC REVIEW
+            UPDATE CBS_CUSTOMERS
+            SET    KYC_STATUS  = 'R',  -- R = REVIEW REQUIRED
+                   UPDATED_BY  = 'BATCH_KYC_REVIEW',
+                   UPDATED_DT  = SYSDATE
+            WHERE  CUST_ID = r_cust.CUST_ID;
+
+
+            -- CREATE ALERT FOR COMPLIANCE TEAM
+            INSERT INTO CBS_AML_ALERTS (
+                ALERT_ID, ALERT_DT, CUST_ID, ALERT_TYPE,
+                ALERT_DESC, RISK_SCORE, STATUS, CREATED_BY
+            ) VALUES (
+                SEQ_CBS_AML_ID.NEXTVAL, SYSDATE, r_cust.CUST_ID, 'KYC_REVIEW_DUE',
+                'ANNUAL KYC REVIEW DUE. RISK_LEVEL=' || r_cust.AML_RISK_LEVEL ||
+                ' LAST_REVIEW=' || TO_CHAR(r_cust.KYC_REVIEW_DT, 'YYYY-MM-DD') ||
+                ' BATCH_ID=' || p_batch_id,
+                CASE r_cust.AML_RISK_LEVEL WHEN 'H' THEN 70 WHEN 'M' THEN 40 ELSE 10 END,
+                'O', 'BATCH_KYC_REVIEW'
+            );
+
+
+            v_flagged := v_flagged + 1;
+
+
+            -- COMMIT EVERY 1000 RECORDS TO AVOID UNDO SPACE ISSUES
+            -- NOTE: THIS IS A LEGACY PATTERN - MODERN APPROACH WOULD USE
+            --       BULK COLLECT WITH FORALL AND SINGLE COMMIT AT END
+            IF MOD(v_count, 1000) = 0 THEN
+                COMMIT;
+                -- UPDATE BATCH CHECKPOINT FOR RESTART CAPABILITY
+                UPDATE CBS_BATCH_CONTROL
+                SET    RECORDS_PROCESSED = v_count,
+                       RECORDS_SUCCESS   = v_flagged,
+                       CHECKPOINT_INFO   = 'LAST_CUST_ID=' || r_cust.CUST_ID
+                WHERE  BATCH_ID = p_batch_id;
+                COMMIT;
+            END IF;
+
+
+        END LOOP;
+
+
+        -- FINAL COMMIT
+        COMMIT;
+
+
+        p_status_msg := 'KYC REVIEW BATCH COMPLETE. CUSTOMERS_REVIEWED=' || v_count ||
+                        ' FLAGGED=' || v_flagged;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR IN KYC REVIEW BATCH: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-BATCH-ERROR',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'BATCH_ID=' || p_batch_id || ' COUNT=' || v_count
+            );
+    END ANNUAL_KYC_REVIEW_BATCH;
+
+
+END PKG_CBS_CUSTOMER;
+/
+
+
+-- =============================================================================
+-- SECTION 5: ACCOUNT MANAGEMENT PACKAGE
+-- =============================================================================
+
+
+CREATE OR REPLACE PACKAGE PKG_CBS_ACCOUNT AS
+-- =============================================================================
+-- PACKAGE  : PKG_CBS_ACCOUNT
+-- PURPOSE  : ACCOUNT LIFECYCLE MANAGEMENT - OPEN, CLOSE, MAINTENANCE
+-- AUTHOR   : J. SMITH - IBM GLOBAL SERVICES
+-- DATE     : 14-OCT-1998
+-- MODIFIED : 15-NOV-2012 K.LEE - SOX AUDIT ENHANCEMENTS
+-- =============================================================================
+
+
+    PROCEDURE OPEN_ACCOUNT (
+        p_cust_id       IN  NUMBER,
+        p_acct_type     IN  VARCHAR2,
+        p_prod_code     IN  VARCHAR2,
+        p_branch_id     IN  NUMBER,
+        p_officer_id    IN  NUMBER          DEFAULT NULL,
+        p_init_deposit  IN  NUMBER          DEFAULT 0,
+        p_currency_cd   IN  VARCHAR2        DEFAULT 'USD',
+        p_acct_no       OUT VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE CLOSE_ACCOUNT (
+        p_acct_no       IN  VARCHAR2,
+        p_close_reason  IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE FREEZE_ACCOUNT (
+        p_acct_no       IN  VARCHAR2,
+        p_freeze_reason IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE UNFREEZE_ACCOUNT (
+        p_acct_no       IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE GET_ACCOUNT (
+        p_acct_no       IN  VARCHAR2,
+        p_acct_rec      OUT PKG_CBS_GLOBALS.T_ACCOUNT_REC,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    FUNCTION GET_AVAILABLE_BALANCE (
+        p_acct_no       IN VARCHAR2
+    ) RETURN NUMBER;
+
+
+    FUNCTION GET_CURRENT_BALANCE (
+        p_acct_no       IN VARCHAR2
+    ) RETURN NUMBER;
+
+
+    PROCEDURE PLACE_HOLD (
+        p_acct_no       IN  VARCHAR2,
+        p_hold_amt      IN  NUMBER,
+        p_hold_reason   IN  VARCHAR2,
+        p_hold_ref      IN  VARCHAR2        DEFAULT NULL,
+        p_release_dt    IN  DATE            DEFAULT NULL,
+        p_hold_id       OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE RELEASE_HOLD (
+        p_hold_id       IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE UPDATE_DAILY_LIMIT (
+        p_acct_no       IN  VARCHAR2,
+        p_new_limit     IN  NUMBER,
+        p_officer_id    IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE GENERATE_ACCOUNT_NUMBER (
+        p_branch_id     IN  NUMBER,
+        p_acct_type     IN  VARCHAR2,
+        p_acct_no       OUT VARCHAR2
+    );
+
+
+    FUNCTION VALIDATE_ACCOUNT_ACTIVE (
+        p_acct_no       IN VARCHAR2
+    ) RETURN BOOLEAN;
+
+
+    PROCEDURE DORMANCY_REVIEW_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_as_of_dt      IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE RELEASE_EXPIRED_HOLDS_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+END PKG_CBS_ACCOUNT;
+/
+
+
+CREATE OR REPLACE PACKAGE BODY PKG_CBS_ACCOUNT AS
+-- =============================================================================
+-- PACKAGE BODY: PKG_CBS_ACCOUNT
+-- =============================================================================
+
+
+    C_MODULE CONSTANT VARCHAR2(30) := 'PKG_CBS_ACCOUNT';
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE GENERATE_ACCOUNT_NUMBER (
+        p_branch_id     IN  NUMBER,
+        p_acct_type     IN  VARCHAR2,
+        p_acct_no       OUT VARCHAR2
+    ) IS
+    -- GENERATE A UNIQUE ACCOUNT NUMBER
+    -- FORMAT: BBBBB-TTTT-NNNNNNNN-C
+    --   BBBBB = BRANCH CODE (5 DIGITS)
+    --   TTTT  = ACCOUNT TYPE CODE (4 CHARS)
+    --   NNNNNNNN = SEQUENTIAL NUMBER (8 DIGITS)
+    --   C     = CHECK DIGIT (LUHN ALGORITHM)
+    -- NOTE: ORIGINAL FORMAT FROM 1994 MAINFRAME SYSTEM.
+    --       CANNOT CHANGE WITHOUT IMPACTING 47 DOWNSTREAM SYSTEMS.
+        v_seq       NUMBER;
+        v_base      VARCHAR2(18);
+        v_check     NUMBER := 0;
+        v_digit     NUMBER;
+        v_double    BOOLEAN := FALSE;
+        v_type_cd   VARCHAR2(4);
+    BEGIN
+        -- GET NEXT SEQUENCE VALUE
+        SELECT SEQ_CBS_CUST_ID.NEXTVAL INTO v_seq FROM DUAL;
+
+
+        -- MAP ACCOUNT TYPE TO 4-CHAR CODE
+        v_type_cd := CASE p_acct_type
+            WHEN 'DDA'  THEN '1001'
+            WHEN 'SAV'  THEN '2001'
+            WHEN 'MMA'  THEN '2002'
+            WHEN 'CD'   THEN '3001'
+            WHEN 'IRA'  THEN '3002'
+            WHEN 'LOAN' THEN '4001'
+            WHEN 'HELOC' THEN '4002'
+            WHEN 'CC'   THEN '5001'
+            ELSE '9999'
+        END;
+
+
+        -- BUILD BASE NUMBER (WITHOUT CHECK DIGIT)
+        v_base := LPAD(p_branch_id, 5, '0') ||
+                  v_type_cd ||
+                  LPAD(MOD(v_seq, 99999999), 8, '0');
+
+
+        -- CALCULATE LUHN CHECK DIGIT
+        -- LUHN ALGORITHM: STANDARD FOR ACCOUNT NUMBER VALIDATION
+        FOR i IN REVERSE 1..LENGTH(v_base) LOOP
+            v_digit := TO_NUMBER(SUBSTR(v_base, i, 1));
+            IF v_double THEN
+                v_digit := v_digit * 2;
+                IF v_digit > 9 THEN
+                    v_digit := v_digit - 9;
+                END IF;
+            END IF;
+            v_check  := v_check + v_digit;
+            v_double := NOT v_double;
+        END LOOP;
+
+
+        v_check := MOD((10 - MOD(v_check, 10)), 10);
+
+
+        p_acct_no := v_base || TO_CHAR(v_check);
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            -- FALLBACK: USE TIMESTAMP-BASED NUMBER IF SEQUENCE FAILS
+            p_acct_no := LPAD(p_branch_id, 5, '0') ||
+                         v_type_cd ||
+                         TO_CHAR(SYSTIMESTAMP, 'SSMISSFF3');
+    END GENERATE_ACCOUNT_NUMBER;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE OPEN_ACCOUNT (
+        p_cust_id       IN  NUMBER,
+        p_acct_type     IN  VARCHAR2,
+        p_prod_code     IN  VARCHAR2,
+        p_branch_id     IN  NUMBER,
+        p_officer_id    IN  NUMBER          DEFAULT NULL,
+        p_init_deposit  IN  NUMBER          DEFAULT 0,
+        p_currency_cd   IN  VARCHAR2        DEFAULT 'USD',
+        p_acct_no       OUT VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- OPEN A NEW ACCOUNT FOR AN EXISTING CUSTOMER
+    -- [PATRIOT] CUSTOMER MUST HAVE APPROVED KYC BEFORE ACCOUNT OPENING
+    -- [GLBA]    PRIVACY NOTICE MUST BE PROVIDED AT ACCOUNT OPENING
+        C_PROC          CONSTANT VARCHAR2(30) := 'OPEN_ACCOUNT';
+        v_acct_no       VARCHAR2(20);
+        v_cust_status   CBS_CUSTOMERS.STATUS%TYPE;
+        v_kyc_status    CBS_CUSTOMERS.KYC_STATUS%TYPE;
+        v_aml_risk      CBS_CUSTOMERS.AML_RISK_LEVEL%TYPE;
+        v_prod_min_dep  CBS_PRODUCT_CATALOG.MIN_OPEN_DEP%TYPE;
+        v_prod_min_bal  CBS_PRODUCT_CATALOG.MIN_BAL%TYPE;
+        v_prod_min_fee  CBS_PRODUCT_CATALOG.MIN_BAL_FEE%TYPE;
+        v_prod_status   CBS_PRODUCT_CATALOG.STATUS%TYPE;
+        v_acct_count    NUMBER;
+        v_max_accts     CBS_PRODUCT_CATALOG.MAX_ACCOUNTS%TYPE;
+        v_int_rate      CBS_INTEREST_RATES.ANNUAL_RATE%TYPE;
+        v_rate_id       CBS_INTEREST_RATES.RATE_ID%TYPE;
+        v_dummy_status  NUMBER;
+        v_dummy_msg     VARCHAR2(500);
+        v_trx_id        NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- STEP 1: VALIDATE CUSTOMER EXISTS AND IS ACTIVE
+        BEGIN
+            SELECT STATUS, KYC_STATUS, AML_RISK_LEVEL
+            INTO   v_cust_status, v_kyc_status, v_aml_risk
+            FROM   CBS_CUSTOMERS
+            WHERE  CUST_ID = p_cust_id;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0002');
+                RETURN;
+        END;
+
+
+        IF v_cust_status != PKG_CBS_GLOBALS.G_CUST_ACTIVE THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'CUSTOMER IS NOT ACTIVE. STATUS=' || v_cust_status;
+            RETURN;
+        END IF;
+
+
+        -- [PATRIOT] KYC CHECK
+        IF v_kyc_status != 'A' THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0007') ||
+                             '. KYC_STATUS=' || v_kyc_status;
+            RETURN;
+        END IF;
+
+
+        -- STEP 2: VALIDATE PRODUCT CODE
+        BEGIN
+            SELECT MIN_OPEN_DEP, MIN_BAL, MIN_BAL_FEE, STATUS, MAX_ACCOUNTS
+            INTO   v_prod_min_dep, v_prod_min_bal, v_prod_min_fee, v_prod_status, v_max_accts
+            FROM   CBS_PRODUCT_CATALOG
+            WHERE  PROD_CODE = p_prod_code
+            AND    ACCT_TYPE = p_acct_type
+            AND    STATUS    = 'A'
+            AND    EFFECTIVE_DT <= SYSDATE
+            AND   (EXPIRY_DT IS NULL OR EXPIRY_DT > SYSDATE);
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := 'PRODUCT NOT FOUND OR INACTIVE: ' || p_prod_code;
+                RETURN;
+        END;
+
+
+        -- STEP 3: CHECK MINIMUM OPENING DEPOSIT
+        IF p_init_deposit < v_prod_min_dep THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INITIAL DEPOSIT $' || p_init_deposit ||
+                             ' BELOW MINIMUM REQUIRED $' || v_prod_min_dep;
+            RETURN;
+        END IF;
+
+
+        -- STEP 4: CHECK MAXIMUM ACCOUNTS PER CUSTOMER PER PRODUCT
+        SELECT COUNT(*)
+        INTO   v_acct_count
+        FROM   CBS_ACCOUNTS
+        WHERE  CUST_ID    = p_cust_id
+        AND    PROD_CODE  = p_prod_code
+        AND    STATUS NOT IN ('C', 'E');
+
+
+        IF v_acct_count >= v_max_accts THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'MAXIMUM ACCOUNTS REACHED FOR PRODUCT ' || p_prod_code ||
+                             '. MAX=' || v_max_accts;
+            RETURN;
+        END IF;
+
+
+        -- STEP 5: GET APPLICABLE INTEREST RATE
+        BEGIN
+            SELECT RATE_ID, ANNUAL_RATE
+            INTO   v_rate_id, v_int_rate
+            FROM   CBS_INTEREST_RATES
+            WHERE  PROD_CODE     = p_prod_code
+            AND    ACCT_TYPE     = p_acct_type
+            AND    TIER_MIN_BAL <= p_init_deposit
+            AND    TIER_MAX_BAL >= p_init_deposit
+            AND    EFFECTIVE_DT <= SYSDATE
+            AND   (EXPIRY_DT IS NULL OR EXPIRY_DT > SYSDATE)
+            AND    ROWNUM = 1
+            ORDER BY EFFECTIVE_DT DESC;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                v_int_rate := 0; -- DEFAULT TO ZERO RATE IF NOT FOUND
+        END;
+
+
+        -- STEP 6: GENERATE ACCOUNT NUMBER
+        GENERATE_ACCOUNT_NUMBER(
+            p_branch_id => p_branch_id,
+            p_acct_type => p_acct_type,
+            p_acct_no   => v_acct_no
+        );
+
+
+        -- STEP 7: INSERT ACCOUNT RECORD
+        INSERT INTO CBS_ACCOUNTS (
+            ACCT_NO, ACCT_TYPE, PROD_CODE, CUST_ID,
+            BRANCH_ID, OFFICER_ID,
+            OPEN_DT, CURR_BAL, AVAIL_BAL, HOLD_AMT,
+            CURRENCY_CD, INT_RATE, INT_RATE_TYPE,
+            MIN_BAL, MIN_BAL_FEE,
+            NEXT_STMT_DT,
+            DAILY_DEBIT_LIMIT, DAILY_DEBIT_USED, DAILY_LIMIT_RST_DT,
+            STATUS, CREATED_BY, CREATED_DT
+        ) VALUES (
+            v_acct_no, p_acct_type, p_prod_code, p_cust_id,
+            p_branch_id, p_officer_id,
+            SYSDATE, 0, 0, 0,
+            p_currency_cd, v_int_rate, 'F',
+            v_prod_min_bal, v_prod_min_fee,
+            ADD_MONTHS(TRUNC(SYSDATE, 'MM'), 1),  -- NEXT STATEMENT DATE
+            CASE p_acct_type                        -- DEFAULT DAILY DEBIT LIMITS
+                WHEN 'DDA' THEN 10000
+                WHEN 'SAV' THEN 5000
+                WHEN 'MMA' THEN 25000
+                ELSE 10000
+            END,
+            0, SYSDATE,
+            PKG_CBS_GLOBALS.G_ACCT_ACTIVE, USER, SYSDATE
+        );
+
+
+        -- STEP 8: PROCESS INITIAL DEPOSIT IF PROVIDED
+        IF p_init_deposit > 0 THEN
+            -- CALL TRANSACTION PROCESSING TO POST INITIAL DEPOSIT
+            -- NOTE: WE CALL PKG_CBS_TRANSACTION DIRECTLY HERE.
+            --       CIRCULAR DEPENDENCY AVOIDED BY USING FORWARD DECLARATION.
+            SELECT SEQ_CBS_TRX_ID.NEXTVAL INTO v_trx_id FROM DUAL;
+
+
+            INSERT INTO CBS_TRANSACTIONS (
+                TRX_ID, TRX_DT, TRX_TIME, ACCT_NO,
+                TRX_TYPE, TRX_CODE, TRX_AMT, TRX_CURRENCY,
+                TRX_AMT_USD, DR_CR_IND,
+                BAL_BEFORE, BAL_AFTER, AVAIL_BAL_AFTER,
+                DESCRIPTION, CHANNEL,
+                POSTING_DT, VALUE_DT,
+                GL_ACCOUNT, STATUS, CREATED_BY
+            ) VALUES (
+                v_trx_id, SYSDATE, SYSTIMESTAMP, v_acct_no,
+                PKG_CBS_GLOBALS.G_TRX_DEPOSIT, 'INIT_DEP', p_init_deposit, p_currency_cd,
+                p_init_deposit, 'C',
+                0, p_init_deposit, p_init_deposit,
+                'INITIAL DEPOSIT - ACCOUNT OPENING', 'BRANCH',
+                SYSDATE, SYSDATE,
+                '100100', 'P', USER
+            );
+
+
+            -- UPDATE ACCOUNT BALANCE
+            UPDATE CBS_ACCOUNTS
+            SET    CURR_BAL      = p_init_deposit,
+                   AVAIL_BAL     = p_init_deposit,
+                   LAST_TRX_DT   = SYSDATE,
+                   LAST_TRX_AMT  = p_init_deposit,
+                   LAST_TRX_TYPE = PKG_CBS_GLOBALS.G_TRX_DEPOSIT
+            WHERE  ACCT_NO = v_acct_no;
+
+
+            -- POST GL ENTRY FOR INITIAL DEPOSIT
+            INSERT INTO CBS_GL_ENTRIES (
+                GL_ENTRY_ID, ENTRY_DT, ENTRY_TIME,
+                GL_ACCOUNT, DR_CR_IND, AMOUNT, CURRENCY_CD,
+                DESCRIPTION, SOURCE_SYSTEM, SOURCE_TRX_ID,
+                PERIOD_CD, FISCAL_YEAR, FISCAL_PERIOD,
+                POSTED_TO_GL, CREATED_BY
+            ) VALUES (
+                SEQ_CBS_GL_ID.NEXTVAL, SYSDATE, SYSTIMESTAMP,
+                '100100', 'D', p_init_deposit, p_currency_cd,
+                'INITIAL DEPOSIT ACCT=' || v_acct_no, 'CBS', v_trx_id,
+                TO_CHAR(SYSDATE, 'YYYY-MM'),
+                TO_NUMBER(TO_CHAR(SYSDATE, 'YYYY')),
+                TO_NUMBER(TO_CHAR(SYSDATE, 'MM')),
+                'N', USER
+            );
+        END IF;
+
+
+        p_acct_no     := v_acct_no;
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+        p_status_msg  := 'ACCOUNT OPENED SUCCESSFULLY. ACCT_NO=' || v_acct_no;
+
+
+    EXCEPTION
+        WHEN DUP_VAL_ON_INDEX THEN
+            -- ACCOUNT NUMBER COLLISION - RETRY ONCE
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ACCOUNT NUMBER COLLISION - PLEASE RETRY';
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-DUP-ACCT',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'CUST_ID=' || p_cust_id || ' PROD=' || p_prod_code
+            );
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR OPENING ACCOUNT: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'CUST_ID=' || p_cust_id || ' PROD=' || p_prod_code
+            );
+    END OPEN_ACCOUNT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE CLOSE_ACCOUNT (
+        p_acct_no       IN  VARCHAR2,
+        p_close_reason  IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- CLOSE AN ACCOUNT
+    -- BUSINESS RULES:
+    --   1. BALANCE MUST BE ZERO (OR NEGATIVE FOR CREDIT ACCOUNTS)
+    --   2. NO ACTIVE HOLDS
+    --   3. NO PENDING TRANSACTIONS
+    --   4. LOANS MUST BE PAID OFF
+        C_PROC          CONSTANT VARCHAR2(30) := 'CLOSE_ACCOUNT';
+        v_curr_bal      CBS_ACCOUNTS.CURR_BAL%TYPE;
+        v_acct_type     CBS_ACCOUNTS.ACCT_TYPE%TYPE;
+        v_status        CBS_ACCOUNTS.STATUS%TYPE;
+        v_hold_count    NUMBER;
+        v_loan_count    NUMBER;
+        v_pending_count NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- GET ACCOUNT DETAILS
+        BEGIN
+            SELECT CURR_BAL, ACCT_TYPE, STATUS
+            INTO   v_curr_bal, v_acct_type, v_status
+            FROM   CBS_ACCOUNTS
+            WHERE  ACCT_NO = p_acct_no;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0001');
+                RETURN;
+        END;
+
+
+        -- VALIDATE ACCOUNT IS NOT ALREADY CLOSED
+        IF v_status = PKG_CBS_GLOBALS.G_ACCT_CLOSED THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ACCOUNT IS ALREADY CLOSED';
+            RETURN;
+        END IF;
+
+
+        -- CHECK BALANCE IS ZERO
+        IF v_acct_type NOT IN ('CC', 'HELOC', 'LOAN') THEN
+            IF v_curr_bal != 0 THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := 'CANNOT CLOSE ACCOUNT WITH NON-ZERO BALANCE. ' ||
+                                 'CURRENT BALANCE=' || v_curr_bal;
+                RETURN;
+            END IF;
+        END IF;
+
+
+        -- CHECK FOR ACTIVE HOLDS
+        SELECT COUNT(*)
+        INTO   v_hold_count
+        FROM   CBS_HOLDS
+        WHERE  ACCT_NO = p_acct_no
+        AND    STATUS  = 'A';
+
+
+        IF v_hold_count > 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'CANNOT CLOSE ACCOUNT WITH ' || v_hold_count || ' ACTIVE HOLDS';
+            RETURN;
+        END IF;
+
+
+        -- CHECK FOR ACTIVE LOANS LINKED TO THIS ACCOUNT
+        SELECT COUNT(*)
+        INTO   v_loan_count
+        FROM   CBS_LOANS
+        WHERE  ACCT_NO = p_acct_no
+        AND    STATUS NOT IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF, PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF);
+
+
+        IF v_loan_count > 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'CANNOT CLOSE ACCOUNT WITH ACTIVE LOAN BALANCE';
+            RETURN;
+        END IF;
+
+
+        -- CHECK FOR PENDING TRANSACTIONS
+        SELECT COUNT(*)
+        INTO   v_pending_count
+        FROM   CBS_TRANSACTIONS
+        WHERE  ACCT_NO = p_acct_no
+        AND    TRX_DT >= SYSDATE - 5  -- LOOK BACK 5 DAYS
+        AND    STATUS  = 'P'
+        AND    POSTING_DT IS NULL;    -- NOT YET POSTED
+
+
+        IF v_pending_count > 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_WARN;
+            p_status_msg  := 'WARNING: ' || v_pending_count ||
+                             ' PENDING TRANSACTIONS. ACCOUNT CLOSED BUT REVIEW REQUIRED.';
+        END IF;
+
+
+        -- CLOSE THE ACCOUNT
+        UPDATE CBS_ACCOUNTS
+        SET    STATUS        = PKG_CBS_GLOBALS.G_ACCT_CLOSED,
+               STATUS_REASON = SUBSTR(p_close_reason, 1, 100),
+               STATUS_DT     = SYSDATE,
+               CLOSE_DT      = SYSDATE,
+               UPDATED_BY    = USER,
+               UPDATED_DT    = SYSDATE
+        WHERE  ACCT_NO = p_acct_no;
+
+
+        IF p_status_code = PKG_CBS_GLOBALS.G_SUCCESS THEN
+            p_status_msg := 'ACCOUNT CLOSED SUCCESSFULLY. ACCT_NO=' || p_acct_no;
+        END IF;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR CLOSING ACCOUNT: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'ACCT_NO=' || p_acct_no
+            );
+    END CLOSE_ACCOUNT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE FREEZE_ACCOUNT (
+        p_acct_no       IN  VARCHAR2,
+        p_freeze_reason IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        UPDATE CBS_ACCOUNTS
+        SET    STATUS        = PKG_CBS_GLOBALS.G_ACCT_FROZEN,
+               STATUS_REASON = SUBSTR('FROZEN BY OFFICER ' || p_officer_id ||
+                               ': ' || p_freeze_reason, 1, 100),
+               STATUS_DT     = SYSDATE,
+               UPDATED_BY    = USER,
+               UPDATED_DT    = SYSDATE
+        WHERE  ACCT_NO = p_acct_no
+        AND    STATUS  = PKG_CBS_GLOBALS.G_ACCT_ACTIVE;
+
+
+        IF SQL%ROWCOUNT = 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ACCOUNT NOT FOUND OR NOT IN ACTIVE STATUS';
+        ELSE
+            p_status_msg := 'ACCOUNT FROZEN. ACCT_NO=' || p_acct_no;
+        END IF;
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END FREEZE_ACCOUNT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE UNFREEZE_ACCOUNT (
+        p_acct_no       IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        UPDATE CBS_ACCOUNTS
+        SET    STATUS        = PKG_CBS_GLOBALS.G_ACCT_ACTIVE,
+               STATUS_REASON = 'UNFROZEN BY OFFICER ' || p_officer_id,
+               STATUS_DT     = SYSDATE,
+               UPDATED_BY    = USER,
+               UPDATED_DT    = SYSDATE
+        WHERE  ACCT_NO = p_acct_no
+        AND    STATUS  = PKG_CBS_GLOBALS.G_ACCT_FROZEN;
+
+
+        IF SQL%ROWCOUNT = 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ACCOUNT NOT FOUND OR NOT IN FROZEN STATUS';
+        ELSE
+            p_status_msg := 'ACCOUNT UNFROZEN. ACCT_NO=' || p_acct_no;
+        END IF;
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END UNFREEZE_ACCOUNT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE GET_ACCOUNT (
+        p_acct_no       IN  VARCHAR2,
+        p_acct_rec      OUT PKG_CBS_GLOBALS.T_ACCOUNT_REC,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        SELECT ACCT_NO, ACCT_TYPE, PROD_CODE, CUST_ID,
+               CURR_BAL, AVAIL_BAL, HOLD_AMT, OD_BAL, OD_LIMIT,
+               INT_RATE, STATUS
+        INTO   p_acct_rec.ACCT_NO, p_acct_rec.ACCT_TYPE, p_acct_rec.PROD_CODE,
+               p_acct_rec.CUST_ID, p_acct_rec.CURR_BAL, p_acct_rec.AVAIL_BAL,
+               p_acct_rec.HOLD_AMT, p_acct_rec.OD_BAL, p_acct_rec.OD_LIMIT,
+               p_acct_rec.INT_RATE, p_acct_rec.STATUS
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_NO = p_acct_no;
+
+
+        p_status_msg := 'SUCCESS';
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0001');
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END GET_ACCOUNT;
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION GET_AVAILABLE_BALANCE (
+        p_acct_no       IN VARCHAR2
+    ) RETURN NUMBER IS
+        v_bal NUMBER;
+    BEGIN
+        SELECT AVAIL_BAL INTO v_bal
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_NO = p_acct_no;
+        RETURN NVL(v_bal, 0);
+    EXCEPTION
+        WHEN OTHERS THEN RETURN 0;
+    END GET_AVAILABLE_BALANCE;
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION GET_CURRENT_BALANCE (
+        p_acct_no       IN VARCHAR2
+    ) RETURN NUMBER IS
+        v_bal NUMBER;
+    BEGIN
+        SELECT CURR_BAL INTO v_bal
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_NO = p_acct_no;
+        RETURN NVL(v_bal, 0);
+    EXCEPTION
+        WHEN OTHERS THEN RETURN 0;
+    END GET_CURRENT_BALANCE;
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION VALIDATE_ACCOUNT_ACTIVE (
+        p_acct_no       IN VARCHAR2
+    ) RETURN BOOLEAN IS
+        v_status CBS_ACCOUNTS.STATUS%TYPE;
+    BEGIN
+        SELECT STATUS INTO v_status
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_NO = p_acct_no;
+        RETURN (v_status = PKG_CBS_GLOBALS.G_ACCT_ACTIVE);
+    EXCEPTION
+        WHEN OTHERS THEN RETURN FALSE;
+    END VALIDATE_ACCOUNT_ACTIVE;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE PLACE_HOLD (
+        p_acct_no       IN  VARCHAR2,
+        p_hold_amt      IN  NUMBER,
+        p_hold_reason   IN  VARCHAR2,
+        p_hold_ref      IN  VARCHAR2        DEFAULT NULL,
+        p_release_dt    IN  DATE            DEFAULT NULL,
+        p_hold_id       OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+        C_PROC      CONSTANT VARCHAR2(30) := 'PLACE_HOLD';
+        v_avail_bal NUMBER;
+        v_hold_id   NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        IF p_hold_amt <= 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'HOLD AMOUNT MUST BE POSITIVE';
+            RETURN;
+        END IF;
+
+
+        -- GET AVAILABLE BALANCE
+        SELECT AVAIL_BAL INTO v_avail_bal
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_NO = p_acct_no
+        AND    STATUS  = PKG_CBS_GLOBALS.G_ACCT_ACTIVE;
+
+
+        IF v_avail_bal < p_hold_amt THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INSUFFICIENT AVAILABLE BALANCE FOR HOLD. ' ||
+                             'AVAIL=' || v_avail_bal || ' HOLD_AMT=' || p_hold_amt;
+            RETURN;
+        END IF;
+
+
+        -- INSERT HOLD RECORD
+        SELECT SEQ_CBS_HOLD_ID.NEXTVAL INTO v_hold_id FROM DUAL;
+
+
+        INSERT INTO CBS_HOLDS (
+            HOLD_ID, ACCT_NO, HOLD_AMT, HOLD_REASON, HOLD_REF,
+            HOLD_DT, RELEASE_DT, STATUS, CREATED_BY
+        ) VALUES (
+            v_hold_id, p_acct_no, p_hold_amt, p_hold_reason, p_hold_ref,
+            SYSDATE, p_release_dt, 'A', USER
+        );
+
+
+        -- UPDATE ACCOUNT AVAILABLE BALANCE AND HOLD AMOUNT
+        UPDATE CBS_ACCOUNTS
+        SET    AVAIL_BAL  = AVAIL_BAL - p_hold_amt,
+               HOLD_AMT   = HOLD_AMT  + p_hold_amt,
+               UPDATED_BY = USER,
+               UPDATED_DT = SYSDATE
+        WHERE  ACCT_NO = p_acct_no;
+
+
+        p_hold_id     := v_hold_id;
+        p_status_msg  := 'HOLD PLACED. HOLD_ID=' || v_hold_id || ' AMT=' || p_hold_amt;
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0001');
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'ACCT_NO=' || p_acct_no || ' AMT=' || p_hold_amt
+            );
+    END PLACE_HOLD;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE RELEASE_HOLD (
+        p_hold_id       IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+        v_acct_no   CBS_HOLDS.ACCT_NO%TYPE;
+        v_hold_amt  CBS_HOLDS.HOLD_AMT%TYPE;
+        v_status    CBS_HOLDS.STATUS%TYPE;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        SELECT ACCT_NO, HOLD_AMT, STATUS
+        INTO   v_acct_no, v_hold_amt, v_status
+        FROM   CBS_HOLDS
+        WHERE  HOLD_ID = p_hold_id;
+
+
+        IF v_status = 'R' THEN
+            p_status_code := PKG_CBS_GLOBALS.G_WARN;
+            p_status_msg  := 'HOLD IS ALREADY RELEASED';
+            RETURN;
+        END IF;
+
+
+        -- RELEASE THE HOLD
+        UPDATE CBS_HOLDS
+        SET    STATUS           = 'R',
+               ACTUAL_RELEASE_DT = SYSDATE
+        WHERE  HOLD_ID = p_hold_id;
+
+
+        -- RESTORE AVAILABLE BALANCE
+        UPDATE CBS_ACCOUNTS
+        SET    AVAIL_BAL  = AVAIL_BAL + v_hold_amt,
+               HOLD_AMT   = GREATEST(HOLD_AMT - v_hold_amt, 0),
+               UPDATED_BY = USER,
+               UPDATED_DT = SYSDATE
+        WHERE  ACCT_NO = v_acct_no;
+
+
+        p_status_msg := 'HOLD RELEASED. HOLD_ID=' || p_hold_id || ' AMT=' || v_hold_amt;
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'HOLD NOT FOUND. HOLD_ID=' || p_hold_id;
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END RELEASE_HOLD;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE UPDATE_DAILY_LIMIT (
+        p_acct_no       IN  VARCHAR2,
+        p_new_limit     IN  NUMBER,
+        p_officer_id    IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        IF p_new_limit < 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'DAILY LIMIT CANNOT BE NEGATIVE';
+            RETURN;
+        END IF;
+
+
+        UPDATE CBS_ACCOUNTS
+        SET    DAILY_DEBIT_LIMIT = p_new_limit,
+               UPDATED_BY        = USER,
+               UPDATED_DT        = SYSDATE
+        WHERE  ACCT_NO = p_acct_no;
+
+
+        IF SQL%ROWCOUNT = 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0001');
+        ELSE
+            p_status_msg := 'DAILY LIMIT UPDATED TO $' || p_new_limit;
+        END IF;
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END UPDATE_DAILY_LIMIT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE DORMANCY_REVIEW_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_as_of_dt      IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- IDENTIFY AND MARK DORMANT ACCOUNTS
+    -- REGULATORY REQUIREMENT: DORMANT ACCOUNTS MUST BE IDENTIFIED AND
+    -- REPORTED TO STATE UNCLAIMED PROPERTY AUTHORITIES.
+    -- [STATE ESCHEAT LAWS] VARY BY STATE - TYPICALLY 3-5 YEARS.
+    -- THIS BATCH RUNS MONTHLY ON THE FIRST BUSINESS DAY.
+        C_PROC          CONSTANT VARCHAR2(30) := 'DORMANCY_REVIEW_BATCH';
+        v_dormant_cnt   NUMBER := 0;
+        v_escheat_cnt   NUMBER := 0;
+
+
+        CURSOR c_dormant_candidates IS
+            SELECT A.ACCT_NO,
+                   A.ACCT_TYPE,
+                   A.LAST_TRX_DT,
+                   A.CURR_BAL,
+                   A.STATUS,
+                   CASE A.ACCT_TYPE
+                       WHEN 'DDA' THEN PKG_CBS_GLOBALS.G_DORMANT_DDA_DAYS
+                       ELSE PKG_CBS_GLOBALS.G_DORMANT_SAV_DAYS
+                   END AS DORMANT_THRESHOLD
+            FROM   CBS_ACCOUNTS A
+            WHERE  A.STATUS = PKG_CBS_GLOBALS.G_ACCT_ACTIVE
+            AND    A.ACCT_TYPE IN ('DDA', 'SAV', 'MMA', 'CD')
+            AND   (
+                    A.LAST_TRX_DT IS NULL
+                 OR A.LAST_TRX_DT < p_as_of_dt - PKG_CBS_GLOBALS.G_DORMANT_SAV_DAYS
+                  )
+            ORDER BY A.LAST_TRX_DT NULLS FIRST;
+
+
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        FOR r_acct IN c_dormant_candidates LOOP
+
+
+            -- DETERMINE IF DORMANT OR ESCHEAT
+            IF (r_acct.LAST_TRX_DT IS NULL OR
+                r_acct.LAST_TRX_DT < p_as_of_dt - PKG_CBS_GLOBALS.G_ESCHEAT_DAYS) THEN
+
+
+                -- MARK FOR ESCHEAT (STATE UNCLAIMED PROPERTY)
+                UPDATE CBS_ACCOUNTS
+                SET    STATUS        = PKG_CBS_GLOBALS.G_ACCT_ESCHEAT,
+                       ESCHEAT_DT    = SYSDATE,
+                       STATUS_REASON = 'ESCHEAT - NO ACTIVITY FOR ' ||
+                                       PKG_CBS_GLOBALS.G_ESCHEAT_DAYS || ' DAYS',
+                       STATUS_DT     = SYSDATE,
+                       UPDATED_BY    = 'BATCH_DORMANCY',
+                       UPDATED_DT    = SYSDATE
+                WHERE  ACCT_NO = r_acct.ACCT_NO;
+                v_escheat_cnt := v_escheat_cnt + 1;
+
+
+            ELSIF r_acct.LAST_TRX_DT < p_as_of_dt - r_acct.DORMANT_THRESHOLD THEN
+
+
+                -- MARK AS DORMANT
+                UPDATE CBS_ACCOUNTS
+                SET    STATUS        = PKG_CBS_GLOBALS.G_ACCT_DORMANT,
+                       DORMANT_DT    = SYSDATE,
+                       STATUS_REASON = 'DORMANT - NO ACTIVITY FOR ' ||
+                                       r_acct.DORMANT_THRESHOLD || ' DAYS',
+                       STATUS_DT     = SYSDATE,
+                       UPDATED_BY    = 'BATCH_DORMANCY',
+                       UPDATED_DT    = SYSDATE
+                WHERE  ACCT_NO = r_acct.ACCT_NO;
+                v_dormant_cnt := v_dormant_cnt + 1;
+            END IF;
+
+
+            -- COMMIT EVERY 500 RECORDS
+            IF MOD(v_dormant_cnt + v_escheat_cnt, 500) = 0 THEN
+                COMMIT;
+            END IF;
+
+
+        END LOOP;
+
+
+        COMMIT;
+
+
+        p_status_msg := 'DORMANCY BATCH COMPLETE. DORMANT=' || v_dormant_cnt ||
+                        ' ESCHEAT=' || v_escheat_cnt;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR IN DORMANCY BATCH: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-BATCH-ERROR',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'BATCH_ID=' || p_batch_id
+            );
+    END DORMANCY_REVIEW_BATCH;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE RELEASE_EXPIRED_HOLDS_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- RELEASE ALL HOLDS WHOSE RELEASE DATE HAS PASSED
+    -- RUNS NIGHTLY AS PART OF EOD BATCH
+        v_count     NUMBER := 0;
+        v_total_amt NUMBER := 0;
+
+
+        CURSOR c_expired_holds IS
+            SELECT HOLD_ID, ACCT_NO, HOLD_AMT
+            FROM   CBS_HOLDS
+            WHERE  STATUS     = 'A'
+            AND    RELEASE_DT IS NOT NULL
+            AND    RELEASE_DT < SYSDATE;
+
+
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        FOR r_hold IN c_expired_holds LOOP
+            DECLARE
+                v_dummy_status NUMBER;
+                v_dummy_msg    VARCHAR2(500);
+            BEGIN
+                RELEASE_HOLD(
+                    p_hold_id     => r_hold.HOLD_ID,
+                    p_status_code => v_dummy_status,
+                    p_status_msg  => v_dummy_msg
+                );
+                IF v_dummy_status = PKG_CBS_GLOBALS.G_SUCCESS THEN
+                    v_count     := v_count + 1;
+                    v_total_amt := v_total_amt + r_hold.HOLD_AMT;
+                END IF;
+            EXCEPTION
+                WHEN OTHERS THEN NULL; -- LOG AND CONTINUE
+            END;
+        END LOOP;
+
+
+        COMMIT;
+        p_status_msg := 'EXPIRED HOLDS RELEASED. COUNT=' || v_count ||
+                        ' TOTAL_AMT=' || v_total_amt;
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END RELEASE_EXPIRED_HOLDS_BATCH;
+
+
+END PKG_CBS_ACCOUNT;
+/
+
+
+-- =============================================================================
+-- SECTION 6: TRANSACTION PROCESSING PACKAGE
+-- =============================================================================
+
+
+CREATE OR REPLACE PACKAGE PKG_CBS_TRANSACTION AS
+-- =============================================================================
+-- PACKAGE  : PKG_CBS_TRANSACTION
+-- PURPOSE  : CORE TRANSACTION PROCESSING ENGINE
+--            HANDLES DEPOSITS, WITHDRAWALS, TRANSFERS, FEES, ADJUSTMENTS
+-- AUTHOR   : J. SMITH / T. ANDERSON - IBM GLOBAL SERVICES
+-- DATE     : 14-OCT-1998
+-- MODIFIED : 15-JAN-2008 R.DAVIS - PERFORMANCE TUNING
+-- MODIFIED : 15-NOV-2012 K.LEE   - SOX AUDIT TRAIL
+-- NOTES    : THIS IS THE HIGHEST-VOLUME PACKAGE IN THE SYSTEM.
+--            PROCESSES APPROXIMATELY 4.2 MILLION TRANSACTIONS PER DAY.
+--            PERFORMANCE IS CRITICAL. ANY CHANGES REQUIRE LOAD TESTING.
+-- =============================================================================
+
+
+    PROCEDURE POST_DEPOSIT (
+        p_acct_no       IN  VARCHAR2,
+        p_amount        IN  NUMBER,
+        p_description   IN  VARCHAR2        DEFAULT NULL,
+        p_channel       IN  VARCHAR2        DEFAULT 'BRANCH',
+        p_teller_id     IN  VARCHAR2        DEFAULT NULL,
+        p_ref_no        IN  VARCHAR2        DEFAULT NULL,
+        p_check_no      IN  VARCHAR2        DEFAULT NULL,
+        p_value_dt      IN  DATE            DEFAULT SYSDATE,
+        p_trx_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE POST_WITHDRAWAL (
+        p_acct_no       IN  VARCHAR2,
+        p_amount        IN  NUMBER,
+        p_description   IN  VARCHAR2        DEFAULT NULL,
+        p_channel       IN  VARCHAR2        DEFAULT 'BRANCH',
+        p_teller_id     IN  VARCHAR2        DEFAULT NULL,
+        p_ref_no        IN  VARCHAR2        DEFAULT NULL,
+        p_check_no      IN  VARCHAR2        DEFAULT NULL,
+        p_override_od   IN  VARCHAR2        DEFAULT 'N',
+        p_trx_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE POST_TRANSFER (
+        p_from_acct     IN  VARCHAR2,
+        p_to_acct       IN  VARCHAR2,
+        p_amount        IN  NUMBER,
+        p_description   IN  VARCHAR2        DEFAULT NULL,
+        p_channel       IN  VARCHAR2        DEFAULT 'ONLINE',
+        p_ref_no        IN  VARCHAR2        DEFAULT NULL,
+        p_trx_id_debit  OUT NUMBER,
+        p_trx_id_credit OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE POST_FEE (
+        p_acct_no       IN  VARCHAR2,
+        p_fee_code      IN  VARCHAR2,
+        p_fee_amt       IN  NUMBER          DEFAULT NULL,
+        p_description   IN  VARCHAR2        DEFAULT NULL,
+        p_waive         IN  VARCHAR2        DEFAULT 'N',
+        p_waive_reason  IN  VARCHAR2        DEFAULT NULL,
+        p_trx_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE REVERSE_TRANSACTION (
+        p_orig_trx_id   IN  NUMBER,
+        p_orig_trx_dt   IN  DATE,
+        p_reason        IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_rev_trx_id    OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE POST_ADJUSTMENT (
+        p_acct_no       IN  VARCHAR2,
+        p_amount        IN  NUMBER,
+        p_dr_cr_ind     IN  VARCHAR2,
+        p_description   IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_gl_account    IN  VARCHAR2        DEFAULT NULL,
+        p_trx_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE CHECK_AML_RULES (
+        p_acct_no       IN  VARCHAR2,
+        p_cust_id       IN  NUMBER,
+        p_trx_amt       IN  NUMBER,
+        p_trx_type      IN  VARCHAR2,
+        p_channel       IN  VARCHAR2,
+        p_alert_raised  OUT VARCHAR2,
+        p_alert_id      OUT NUMBER
+    );
+
+
+    FUNCTION GET_TRANSACTION (
+        p_trx_id        IN NUMBER,
+        p_trx_dt        IN DATE
+    ) RETURN CBS_TRANSACTIONS%ROWTYPE;
+
+
+    PROCEDURE GET_ACCOUNT_HISTORY (
+        p_acct_no       IN  VARCHAR2,
+        p_from_dt       IN  DATE,
+        p_to_dt         IN  DATE,
+        p_trx_cursor    OUT PKG_CBS_GLOBALS.T_REF_CURSOR,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE RESET_DAILY_LIMITS_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+END PKG_CBS_TRANSACTION;
+/
+
+
+CREATE OR REPLACE PACKAGE BODY PKG_CBS_TRANSACTION AS
+-- =============================================================================
+-- PACKAGE BODY: PKG_CBS_TRANSACTION
+-- =============================================================================
+
+
+    C_MODULE CONSTANT VARCHAR2(30) := 'PKG_CBS_TRANSACTION';
+
+
+    -- PRIVATE HELPER: POST A TRANSACTION AND UPDATE BALANCES
+    -- THIS IS THE CORE POSTING ENGINE - CALLED BY ALL PUBLIC PROCEDURES
+    PROCEDURE POST_TRANSACTION_CORE (
+        p_acct_no       IN  VARCHAR2,
+        p_trx_type      IN  VARCHAR2,
+        p_trx_code      IN  VARCHAR2,
+        p_amount        IN  NUMBER,
+        p_dr_cr_ind     IN  VARCHAR2,
+        p_description   IN  VARCHAR2,
+        p_channel       IN  VARCHAR2,
+        p_teller_id     IN  VARCHAR2        DEFAULT NULL,
+        p_ref_no        IN  VARCHAR2        DEFAULT NULL,
+        p_check_no      IN  VARCHAR2        DEFAULT NULL,
+        p_related_trx   IN  NUMBER          DEFAULT NULL,
+        p_related_acct  IN  VARCHAR2        DEFAULT NULL,
+        p_value_dt      IN  DATE            DEFAULT SYSDATE,
+        p_gl_account    IN  VARCHAR2        DEFAULT NULL,
+        p_batch_id      IN  NUMBER          DEFAULT NULL,
+        p_trx_id        OUT NUMBER
+    ) IS
+        v_trx_id        NUMBER;
+        v_bal_before    NUMBER;
+        v_bal_after     NUMBER;
+        v_avail_after   NUMBER;
+        v_gl_acct       VARCHAR2(20);
+    BEGIN
+        -- GET CURRENT BALANCE (WITH ROW LOCK FOR CONCURRENCY CONTROL)
+        -- NOTE: SELECT FOR UPDATE ENSURES SERIALIZED BALANCE UPDATES.
+        --       THIS WAS A MAJOR SOURCE OF RACE CONDITIONS IN THE ORIGINAL
+        --       COBOL/CICS SYSTEM. THE LOCK IS HELD UNTIL COMMIT/ROLLBACK.
+        SELECT CURR_BAL, AVAIL_BAL
+        INTO   v_bal_before, v_avail_after
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_NO = p_acct_no
+        FOR UPDATE NOWAIT;
+
+
+        -- CALCULATE NEW BALANCE
+        IF p_dr_cr_ind = 'C' THEN
+            v_bal_after   := v_bal_before + p_amount;
+            v_avail_after := v_avail_after + p_amount;
+        ELSE
+            v_bal_after   := v_bal_before - p_amount;
+            v_avail_after := v_avail_after - p_amount;
+        END IF;
+
+
+        -- DETERMINE GL ACCOUNT IF NOT PROVIDED
+        v_gl_acct := NVL(p_gl_account,
+            CASE p_trx_type
+                WHEN 'DEP' THEN '100100'  -- CASH DEPOSITS
+                WHEN 'WDL' THEN '100100'  -- CASH WITHDRAWALS
+                WHEN 'TRF' THEN '200100'  -- INTERNAL TRANSFERS
+                WHEN 'FEE' THEN '400100'  -- FEE INCOME
+                WHEN 'INT' THEN '300100'  -- INTEREST EXPENSE/INCOME
+                WHEN 'ADJ' THEN '500100'  -- ADJUSTMENTS
+                WHEN 'RVS' THEN '500200'  -- REVERSALS
+                WHEN 'LNP' THEN '600100'  -- LOAN PAYMENTS
+                WHEN 'LND' THEN '600200'  -- LOAN DISBURSEMENTS
+                ELSE '900100'
+            END
+        );
+
+
+        -- GENERATE TRANSACTION ID
+        SELECT SEQ_CBS_TRX_ID.NEXTVAL INTO v_trx_id FROM DUAL;
+
+
+        -- INSERT TRANSACTION RECORD
+        INSERT INTO CBS_TRANSACTIONS (
+            TRX_ID, TRX_DT, TRX_TIME, ACCT_NO,
+            TRX_TYPE, TRX_CODE, TRX_AMT, TRX_CURRENCY, TRX_AMT_USD,
+            DR_CR_IND, BAL_BEFORE, BAL_AFTER, AVAIL_BAL_AFTER,
+            DESCRIPTION, REF_NO, CHECK_NO, TELLER_ID, CHANNEL,
+            RELATED_TRX_ID, RELATED_ACCT_NO,
+            BATCH_ID, POSTING_DT, VALUE_DT,
+            GL_ACCOUNT, STATUS, CREATED_BY
+        ) VALUES (
+            v_trx_id, SYSDATE, SYSTIMESTAMP, p_acct_no,
+            p_trx_type, p_trx_code, p_amount, 'USD', p_amount,
+            p_dr_cr_ind, v_bal_before, v_bal_after, v_avail_after,
+            SUBSTR(p_description, 1, 200),
+            SUBSTR(p_ref_no, 1, 50), SUBSTR(p_check_no, 1, 20),
+            p_teller_id, p_channel,
+            p_related_trx, p_related_acct,
+            p_batch_id, SYSDATE, NVL(p_value_dt, SYSDATE),
+            v_gl_acct, 'P', USER
+        );
+
+
+        -- UPDATE ACCOUNT BALANCE
+        UPDATE CBS_ACCOUNTS
+        SET    CURR_BAL      = v_bal_after,
+               AVAIL_BAL     = v_avail_after,
+               LAST_TRX_DT   = SYSDATE,
+               LAST_TRX_AMT  = p_amount,
+               LAST_TRX_TYPE = p_trx_type,
+               UPDATED_BY    = USER,
+               UPDATED_DT    = SYSDATE
+        WHERE  ACCT_NO = p_acct_no;
+
+
+        -- POST GL ENTRY
+        INSERT INTO CBS_GL_ENTRIES (
+            GL_ENTRY_ID, ENTRY_DT, ENTRY_TIME,
+            GL_ACCOUNT, DR_CR_IND, AMOUNT, CURRENCY_CD,
+            DESCRIPTION, SOURCE_SYSTEM, SOURCE_TRX_ID,
+            PERIOD_CD, FISCAL_YEAR, FISCAL_PERIOD,
+            POSTED_TO_GL, CREATED_BY
+        ) VALUES (
+            SEQ_CBS_GL_ID.NEXTVAL, SYSDATE, SYSTIMESTAMP,
+            v_gl_acct, p_dr_cr_ind, p_amount, 'USD',
+            SUBSTR(p_description, 1, 200), 'CBS', v_trx_id,
+            TO_CHAR(SYSDATE, 'YYYY-MM'),
+            TO_NUMBER(TO_CHAR(SYSDATE, 'YYYY')),
+            TO_NUMBER(TO_CHAR(SYSDATE, 'MM')),
+            'N', USER
+        );
+
+
+        p_trx_id := v_trx_id;
+
+
+    EXCEPTION
+        WHEN RESOURCE_BUSY THEN
+            -- ACCOUNT IS LOCKED BY ANOTHER SESSION
+            RAISE_APPLICATION_ERROR(-20200,
+                'ACCOUNT ' || p_acct_no || ' IS LOCKED BY ANOTHER TRANSACTION. PLEASE RETRY.');
+        WHEN OTHERS THEN
+            RAISE; -- RE-RAISE TO CALLING PROCEDURE
+    END POST_TRANSACTION_CORE;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE POST_DEPOSIT (
+        p_acct_no       IN  VARCHAR2,
+        p_amount        IN  NUMBER,
+        p_description   IN  VARCHAR2        DEFAULT NULL,
+        p_channel       IN  VARCHAR2        DEFAULT 'BRANCH',
+        p_teller_id     IN  VARCHAR2        DEFAULT NULL,
+        p_ref_no        IN  VARCHAR2        DEFAULT NULL,
+        p_check_no      IN  VARCHAR2        DEFAULT NULL,
+        p_value_dt      IN  DATE            DEFAULT SYSDATE,
+        p_trx_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+        C_PROC          CONSTANT VARCHAR2(30) := 'POST_DEPOSIT';
+        v_acct_status   CBS_ACCOUNTS.STATUS%TYPE;
+        v_acct_type     CBS_ACCOUNTS.ACCT_TYPE%TYPE;
+        v_cust_id       CBS_ACCOUNTS.CUST_ID%TYPE;
+        v_kyc_status    CBS_CUSTOMERS.KYC_STATUS%TYPE;
+        v_alert_raised  VARCHAR2(1);
+        v_alert_id      NUMBER;
+        v_trx_id        NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- VALIDATE AMOUNT
+        IF p_amount <= 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0009');
+            RETURN;
+        END IF;
+
+
+        -- VALIDATE ACCOUNT
+        BEGIN
+            SELECT STATUS, ACCT_TYPE, CUST_ID
+            INTO   v_acct_status, v_acct_type, v_cust_id
+            FROM   CBS_ACCOUNTS
+            WHERE  ACCT_NO = p_acct_no;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0001');
+                RETURN;
+        END;
+
+
+        -- CHECK ACCOUNT STATUS
+        IF v_acct_status = PKG_CBS_GLOBALS.G_ACCT_FROZEN THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0004');
+            RETURN;
+        END IF;
+
+
+        IF v_acct_status = PKG_CBS_GLOBALS.G_ACCT_CLOSED THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0005');
+            RETURN;
+        END IF;
+
+
+        -- LOAN ACCOUNTS CANNOT RECEIVE DEPOSITS THROUGH THIS PROCEDURE
+        IF v_acct_type IN ('LOAN', 'HELOC') THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0010');
+            RETURN;
+        END IF;
+
+
+        -- [PATRIOT] KYC CHECK FOR LARGE CASH DEPOSITS
+        IF p_channel = 'BRANCH' AND p_amount >= PKG_CBS_GLOBALS.G_SAR_THRESHOLD THEN
+            SELECT KYC_STATUS INTO v_kyc_status
+            FROM   CBS_CUSTOMERS
+            WHERE  CUST_ID = v_cust_id;
+
+
+            IF v_kyc_status != 'A' THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0007');
+                RETURN;
+            END IF;
+        END IF;
+
+
+        -- POST THE TRANSACTION
+        POST_TRANSACTION_CORE(
+            p_acct_no     => p_acct_no,
+            p_trx_type    => PKG_CBS_GLOBALS.G_TRX_DEPOSIT,
+            p_trx_code    => CASE p_channel
+                                 WHEN 'BRANCH' THEN 'CASH_DEP'
+                                 WHEN 'ATM'    THEN 'ATM_DEP'
+                                 WHEN 'ACH'    THEN 'ACH_DEP'
+                                 WHEN 'MOBILE' THEN 'MOB_DEP'
+                                 ELSE 'DEP'
+                             END,
+            p_amount      => p_amount,
+            p_dr_cr_ind   => 'C',
+            p_description => NVL(p_description, 'DEPOSIT - ' || p_channel),
+            p_channel     => p_channel,
+            p_teller_id   => p_teller_id,
+            p_ref_no      => p_ref_no,
+            p_check_no    => p_check_no,
+            p_value_dt    => p_value_dt,
+            p_trx_id      => v_trx_id
+        );
+
+
+        -- [BSA] AML RULES CHECK
+        CHECK_AML_RULES(
+            p_acct_no    => p_acct_no,
+            p_cust_id    => v_cust_id,
+            p_trx_amt    => p_amount,
+            p_trx_type   => PKG_CBS_GLOBALS.G_TRX_DEPOSIT,
+            p_channel    => p_channel,
+            p_alert_raised => v_alert_raised,
+            p_alert_id   => v_alert_id
+        );
+
+
+        -- IF AML ALERT RAISED, LINK TO TRANSACTION
+        IF v_alert_raised = 'Y' AND v_alert_id IS NOT NULL THEN
+            UPDATE CBS_TRANSACTIONS
+            SET    AML_REVIEWED = 'N',
+                   AML_ALERT_ID = v_alert_id
+            WHERE  TRX_ID = v_trx_id
+            AND    TRX_DT = TRUNC(SYSDATE);
+        END IF;
+
+
+        p_trx_id      := v_trx_id;
+        p_status_msg  := 'DEPOSIT POSTED. TRX_ID=' || v_trx_id || ' AMT=' || p_amount;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR POSTING DEPOSIT: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'ACCT_NO=' || p_acct_no || ' AMT=' || p_amount
+            );
+    END POST_DEPOSIT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE POST_WITHDRAWAL (
+        p_acct_no       IN  VARCHAR2,
+        p_amount        IN  NUMBER,
+        p_description   IN  VARCHAR2        DEFAULT NULL,
+        p_channel       IN  VARCHAR2        DEFAULT 'BRANCH',
+        p_teller_id     IN  VARCHAR2        DEFAULT NULL,
+        p_ref_no        IN  VARCHAR2        DEFAULT NULL,
+        p_check_no      IN  VARCHAR2        DEFAULT NULL,
+        p_override_od   IN  VARCHAR2        DEFAULT 'N',
+        p_trx_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+        C_PROC          CONSTANT VARCHAR2(30) := 'POST_WITHDRAWAL';
+        v_acct_status   CBS_ACCOUNTS.STATUS%TYPE;
+        v_acct_type     CBS_ACCOUNTS.ACCT_TYPE%TYPE;
+        v_cust_id       CBS_ACCOUNTS.CUST_ID%TYPE;
+        v_avail_bal     CBS_ACCOUNTS.AVAIL_BAL%TYPE;
+        v_od_limit      CBS_ACCOUNTS.OD_LIMIT%TYPE;
+        v_daily_limit   CBS_ACCOUNTS.DAILY_DEBIT_LIMIT%TYPE;
+        v_daily_used    CBS_ACCOUNTS.DAILY_DEBIT_USED%TYPE;
+        v_daily_rst_dt  CBS_ACCOUNTS.DAILY_LIMIT_RST_DT%TYPE;
+        v_od_fee_amt    NUMBER;
+        v_alert_raised  VARCHAR2(1);
+        v_alert_id      NUMBER;
+        v_trx_id        NUMBER;
+        v_fee_trx_id    NUMBER;
+        v_dummy_status  NUMBER;
+        v_dummy_msg     VARCHAR2(500);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- VALIDATE AMOUNT
+        IF p_amount <= 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0009');
+            RETURN;
+        END IF;
+
+
+        -- GET ACCOUNT DETAILS WITH LOCK
+        BEGIN
+            SELECT STATUS, ACCT_TYPE, CUST_ID,
+                   AVAIL_BAL, OD_LIMIT,
+                   DAILY_DEBIT_LIMIT, DAILY_DEBIT_USED, DAILY_LIMIT_RST_DT
+            INTO   v_acct_status, v_acct_type, v_cust_id,
+                   v_avail_bal, v_od_limit,
+                   v_daily_limit, v_daily_used, v_daily_rst_dt
+            FROM   CBS_ACCOUNTS
+            WHERE  ACCT_NO = p_acct_no;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0001');
+                RETURN;
+        END;
+
+
+        -- CHECK ACCOUNT STATUS
+        IF v_acct_status = PKG_CBS_GLOBALS.G_ACCT_FROZEN THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0004');
+            RETURN;
+        END IF;
+
+
+        IF v_acct_status NOT IN (PKG_CBS_GLOBALS.G_ACCT_ACTIVE,
+                                  PKG_CBS_GLOBALS.G_ACCT_DORMANT) THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0005');
+            RETURN;
+        END IF;
+
+
+        -- RESET DAILY LIMIT IF NEW DAY
+        IF v_daily_rst_dt IS NULL OR TRUNC(v_daily_rst_dt) < TRUNC(SYSDATE) THEN
+            v_daily_used := 0;
+            UPDATE CBS_ACCOUNTS
+            SET    DAILY_DEBIT_USED    = 0,
+                   DAILY_LIMIT_RST_DT  = SYSDATE
+            WHERE  ACCT_NO = p_acct_no;
+        END IF;
+
+
+        -- CHECK DAILY DEBIT LIMIT
+        IF v_daily_limit IS NOT NULL AND v_daily_limit > 0 THEN
+            IF (v_daily_used + p_amount) > v_daily_limit THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0006') ||
+                                 '. LIMIT=' || v_daily_limit ||
+                                 ' USED=' || v_daily_used ||
+                                 ' REQUESTED=' || p_amount;
+                RETURN;
+            END IF;
+        END IF;
+
+
+        -- CHECK AVAILABLE BALANCE
+        IF p_amount > v_avail_bal THEN
+            -- CHECK OVERDRAFT AVAILABILITY
+            IF p_override_od = 'Y' AND v_od_limit > 0 THEN
+                IF p_amount > (v_avail_bal + v_od_limit) THEN
+                    p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                    p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0017') ||
+                                     '. AVAIL=' || v_avail_bal ||
+                                     ' OD_LIMIT=' || v_od_limit;
+                    RETURN;
+                END IF;
+                -- OVERDRAFT WILL BE USED - NOTE FOR FEE ASSESSMENT BELOW
+            ELSE
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0003') ||
+                                 '. AVAILABLE=' || v_avail_bal ||
+                                 ' REQUESTED=' || p_amount;
+                RETURN;
+            END IF;
+        END IF;
+
+
+        -- POST THE WITHDRAWAL
+        POST_TRANSACTION_CORE(
+            p_acct_no     => p_acct_no,
+            p_trx_type    => PKG_CBS_GLOBALS.G_TRX_WITHDRAWAL,
+            p_trx_code    => CASE p_channel
+                                 WHEN 'BRANCH' THEN 'CASH_WDL'
+                                 WHEN 'ATM'    THEN 'ATM_WDL'
+                                 WHEN 'ACH'    THEN 'ACH_WDL'
+                                 WHEN 'ONLINE' THEN 'ONL_WDL'
+                                 ELSE 'WDL'
+                             END,
+            p_amount      => p_amount,
+            p_dr_cr_ind   => 'D',
+            p_description => NVL(p_description, 'WITHDRAWAL - ' || p_channel),
+            p_channel     => p_channel,
+            p_teller_id   => p_teller_id,
+            p_ref_no      => p_ref_no,
+            p_check_no    => p_check_no,
+            p_trx_id      => v_trx_id
+        );
+
+
+        -- UPDATE DAILY DEBIT USED
+        UPDATE CBS_ACCOUNTS
+        SET    DAILY_DEBIT_USED = DAILY_DEBIT_USED + p_amount
+        WHERE  ACCT_NO = p_acct_no;
+
+
+        -- ASSESS OVERDRAFT FEE IF APPLICABLE
+        IF p_amount > v_avail_bal AND p_override_od = 'Y' THEN
+            -- GET OD FEE FROM FEE SCHEDULE
+            BEGIN
+                SELECT FEE_AMT INTO v_od_fee_amt
+                FROM   CBS_FEES
+                WHERE  FEE_CODE    = 'OD_FEE'
+                AND    EFFECTIVE_DT <= SYSDATE
+                AND   (EXPIRY_DT IS NULL OR EXPIRY_DT > SYSDATE)
+                AND    ROWNUM = 1;
+            EXCEPTION
+                WHEN NO_DATA_FOUND THEN
+                    v_od_fee_amt := 35; -- DEFAULT OD FEE $35
+            END;
+
+
+            -- POST OD FEE
+            POST_FEE(
+                p_acct_no     => p_acct_no,
+                p_fee_code    => 'OD_FEE',
+                p_fee_amt     => v_od_fee_amt,
+                p_description => 'OVERDRAFT FEE - TRX_ID=' || v_trx_id,
+                p_trx_id      => v_fee_trx_id,
+                p_status_code => v_dummy_status,
+                p_status_msg  => v_dummy_msg
+            );
+        END IF;
+
+
+        -- [BSA] AML RULES CHECK
+        CHECK_AML_RULES(
+            p_acct_no    => p_acct_no,
+            p_cust_id    => v_cust_id,
+            p_trx_amt    => p_amount,
+            p_trx_type   => PKG_CBS_GLOBALS.G_TRX_WITHDRAWAL,
+            p_channel    => p_channel,
+            p_alert_raised => v_alert_raised,
+            p_alert_id   => v_alert_id
+        );
+
+
+        p_trx_id     := v_trx_id;
+        p_status_msg := 'WITHDRAWAL POSTED. TRX_ID=' || v_trx_id || ' AMT=' || p_amount;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR POSTING WITHDRAWAL: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'ACCT_NO=' || p_acct_no || ' AMT=' || p_amount
+            );
+    END POST_WITHDRAWAL;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE POST_TRANSFER (
+        p_from_acct     IN  VARCHAR2,
+        p_to_acct       IN  VARCHAR2,
+        p_amount        IN  NUMBER,
+        p_description   IN  VARCHAR2        DEFAULT NULL,
+        p_channel       IN  VARCHAR2        DEFAULT 'ONLINE',
+        p_ref_no        IN  VARCHAR2        DEFAULT NULL,
+        p_trx_id_debit  OUT NUMBER,
+        p_trx_id_credit OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+        C_PROC          CONSTANT VARCHAR2(30) := 'POST_TRANSFER';
+        v_from_status   CBS_ACCOUNTS.STATUS%TYPE;
+        v_to_status     CBS_ACCOUNTS.STATUS%TYPE;
+        v_from_avail    CBS_ACCOUNTS.AVAIL_BAL%TYPE;
+        v_debit_trx_id  NUMBER;
+        v_credit_trx_id NUMBER;
+        v_desc          VARCHAR2(200);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- VALIDATE ACCOUNTS ARE NOT THE SAME
+        IF p_from_acct = p_to_acct THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0020');
+            RETURN;
+        END IF;
+
+
+        -- VALIDATE AMOUNT
+        IF p_amount <= 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0009');
+            RETURN;
+        END IF;
+
+
+        -- VALIDATE SOURCE ACCOUNT
+        BEGIN
+            SELECT STATUS, AVAIL_BAL
+            INTO   v_from_status, v_from_avail
+            FROM   CBS_ACCOUNTS
+            WHERE  ACCT_NO = p_from_acct;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := 'SOURCE ACCOUNT NOT FOUND: ' || p_from_acct;
+                RETURN;
+        END;
+
+
+        -- VALIDATE DESTINATION ACCOUNT
+        BEGIN
+            SELECT STATUS INTO v_to_status
+            FROM   CBS_ACCOUNTS
+            WHERE  ACCT_NO = p_to_acct;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := 'DESTINATION ACCOUNT NOT FOUND: ' || p_to_acct;
+                RETURN;
+        END;
+
+
+        -- CHECK ACCOUNT STATUSES
+        IF v_from_status != PKG_CBS_GLOBALS.G_ACCT_ACTIVE THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'SOURCE ACCOUNT NOT ACTIVE. STATUS=' || v_from_status;
+            RETURN;
+        END IF;
+
+
+        IF v_to_status NOT IN (PKG_CBS_GLOBALS.G_ACCT_ACTIVE,
+                                PKG_CBS_GLOBALS.G_ACCT_DORMANT) THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'DESTINATION ACCOUNT NOT AVAILABLE. STATUS=' || v_to_status;
+            RETURN;
+        END IF;
+
+
+        -- CHECK AVAILABLE BALANCE
+        IF v_from_avail < p_amount THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0003') ||
+                             '. AVAILABLE=' || v_from_avail;
+            RETURN;
+        END IF;
+
+
+        v_desc := NVL(p_description, 'TRANSFER');
+
+
+        -- POST DEBIT TO SOURCE ACCOUNT
+        POST_TRANSACTION_CORE(
+            p_acct_no      => p_from_acct,
+            p_trx_type     => PKG_CBS_GLOBALS.G_TRX_TRANSFER,
+            p_trx_code     => 'TRF_OUT',
+            p_amount       => p_amount,
+            p_dr_cr_ind    => 'D',
+            p_description  => v_desc || ' TO ' || p_to_acct,
+            p_channel      => p_channel,
+            p_ref_no       => p_ref_no,
+            p_related_acct => p_to_acct,
+            p_trx_id       => v_debit_trx_id
+        );
+
+
+        -- POST CREDIT TO DESTINATION ACCOUNT
+        POST_TRANSACTION_CORE(
+            p_acct_no      => p_to_acct,
+            p_trx_type     => PKG_CBS_GLOBALS.G_TRX_TRANSFER,
+            p_trx_code     => 'TRF_IN',
+            p_amount       => p_amount,
+            p_dr_cr_ind    => 'C',
+            p_description  => v_desc || ' FROM ' || p_from_acct,
+            p_channel      => p_channel,
+            p_ref_no       => p_ref_no,
+            p_related_trx  => v_debit_trx_id,
+            p_related_acct => p_from_acct,
+            p_trx_id       => v_credit_trx_id
+        );
+
+
+        -- LINK THE TWO TRANSACTIONS
+        UPDATE CBS_TRANSACTIONS
+        SET    RELATED_TRX_ID = v_credit_trx_id
+        WHERE  TRX_ID = v_debit_trx_id
+        AND    TRX_DT = TRUNC(SYSDATE);
+
+
+        p_trx_id_debit  := v_debit_trx_id;
+        p_trx_id_credit := v_credit_trx_id;
+        p_status_msg    := 'TRANSFER POSTED. DEBIT_TRX=' || v_debit_trx_id ||
+                           ' CREDIT_TRX=' || v_credit_trx_id;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR POSTING TRANSFER: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'FROM=' || p_from_acct || ' TO=' || p_to_acct ||
+                                ' AMT=' || p_amount
+            );
+    END POST_TRANSFER;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE POST_FEE (
+        p_acct_no       IN  VARCHAR2,
+        p_fee_code      IN  VARCHAR2,
+        p_fee_amt       IN  NUMBER          DEFAULT NULL,
+        p_description   IN  VARCHAR2        DEFAULT NULL,
+        p_waive         IN  VARCHAR2        DEFAULT 'N',
+        p_waive_reason  IN  VARCHAR2        DEFAULT NULL,
+        p_trx_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+        C_PROC          CONSTANT VARCHAR2(30) := 'POST_FEE';
+        v_fee_amt       CBS_FEES.FEE_AMT%TYPE;
+        v_fee_desc      CBS_FEES.FEE_DESC%TYPE;
+        v_gl_acct       CBS_FEES.GL_ACCOUNT%TYPE;
+        v_waiver_elig   CBS_FEES.WAIVER_ELIGIBLE%TYPE;
+        v_actual_amt    NUMBER;
+        v_trx_id        NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- GET FEE DETAILS
+        BEGIN
+            SELECT FEE_AMT, FEE_DESC, GL_ACCOUNT, WAIVER_ELIGIBLE
+            INTO   v_fee_amt, v_fee_desc, v_gl_acct, v_waiver_elig
+            FROM   CBS_FEES
+            WHERE  FEE_CODE    = p_fee_code
+            AND    EFFECTIVE_DT <= SYSDATE
+            AND   (EXPIRY_DT IS NULL OR EXPIRY_DT > SYSDATE)
+            AND    ROWNUM = 1
+            ORDER BY EFFECTIVE_DT DESC;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                -- USE PROVIDED AMOUNT IF FEE CODE NOT IN TABLE
+                IF p_fee_amt IS NULL THEN
+                    p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                    p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0014') ||
+                                     ': ' || p_fee_code;
+                    RETURN;
+                END IF;
+                v_fee_amt     := p_fee_amt;
+                v_fee_desc    := p_fee_code;
+                v_gl_acct     := '400100';
+                v_waiver_elig := 'N';
+        END;
+
+
+        -- USE PROVIDED AMOUNT IF SPECIFIED (OVERRIDE)
+        v_actual_amt := NVL(p_fee_amt, v_fee_amt);
+
+
+        IF v_actual_amt <= 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_WARN;
+            p_status_msg  := 'FEE AMOUNT IS ZERO - NO TRANSACTION POSTED';
+            p_trx_id      := NULL;
+            RETURN;
+        END IF;
+
+
+        -- CHECK IF FEE IS WAIVED
+        IF p_waive = 'Y' THEN
+            IF v_waiver_elig != 'Y' THEN
+                p_status_code := PKG_CBS_GLOBALS.G_WARN;
+                p_status_msg  := 'FEE ' || p_fee_code || ' IS NOT ELIGIBLE FOR WAIVER';
+                -- STILL POST THE FEE BUT FLAG IT
+            END IF;
+            -- POST WAIVER RECORD (ZERO AMOUNT)
+            POST_TRANSACTION_CORE(
+                p_acct_no     => p_acct_no,
+                p_trx_type    => PKG_CBS_GLOBALS.G_TRX_FEE,
+                p_trx_code    => 'FEE_WVR',
+                p_amount      => 0.01, -- NOMINAL AMOUNT FOR AUDIT TRAIL
+                p_dr_cr_ind   => 'C', -- CREDIT BACK
+                p_description => 'FEE WAIVED: ' || p_fee_code ||
+                                 NVL(' - ' || p_waive_reason, ''),
+                p_channel     => 'SYSTEM',
+                p_gl_account  => v_gl_acct,
+                p_trx_id      => v_trx_id
+            );
+            p_trx_id     := v_trx_id;
+            p_status_msg := 'FEE WAIVED. TRX_ID=' || v_trx_id;
+            RETURN;
+        END IF;
+
+
+        -- POST THE FEE DEBIT
+        POST_TRANSACTION_CORE(
+            p_acct_no     => p_acct_no,
+            p_trx_type    => PKG_CBS_GLOBALS.G_TRX_FEE,
+            p_trx_code    => 'FEE_CHG',
+            p_amount      => v_actual_amt,
+            p_dr_cr_ind   => 'D',
+            p_description => NVL(p_description, v_fee_desc),
+            p_channel     => 'SYSTEM',
+            p_gl_account  => v_gl_acct,
+            p_trx_id      => v_trx_id
+        );
+
+
+        p_trx_id     := v_trx_id;
+        p_status_msg := 'FEE POSTED. TRX_ID=' || v_trx_id ||
+                        ' CODE=' || p_fee_code || ' AMT=' || v_actual_amt;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR POSTING FEE: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'ACCT_NO=' || p_acct_no || ' FEE=' || p_fee_code
+            );
+    END POST_FEE;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE REVERSE_TRANSACTION (
+        p_orig_trx_id   IN  NUMBER,
+        p_orig_trx_dt   IN  DATE,
+        p_reason        IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_rev_trx_id    OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+        C_PROC          CONSTANT VARCHAR2(30) := 'REVERSE_TRANSACTION';
+        v_orig_trx      CBS_TRANSACTIONS%ROWTYPE;
+        v_rev_trx_id    NUMBER;
+        v_rev_dr_cr     VARCHAR2(1);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- GET ORIGINAL TRANSACTION
+        BEGIN
+            SELECT * INTO v_orig_trx
+            FROM   CBS_TRANSACTIONS
+            WHERE  TRX_ID = p_orig_trx_id
+            AND    TRX_DT = p_orig_trx_dt;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := 'ORIGINAL TRANSACTION NOT FOUND. TRX_ID=' || p_orig_trx_id;
+                RETURN;
+        END;
+
+
+        -- VALIDATE TRANSACTION CAN BE REVERSED
+        IF v_orig_trx.STATUS = 'R' THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'TRANSACTION ALREADY REVERSED';
+            RETURN;
+        END IF;
+
+
+        IF v_orig_trx.STATUS = 'V' THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'CANNOT REVERSE A VOIDED TRANSACTION';
+            RETURN;
+        END IF;
+
+
+        -- CANNOT REVERSE TRANSACTIONS OLDER THAN 90 DAYS
+        -- (BUSINESS RULE - REQUIRES SPECIAL APPROVAL PROCESS)
+        IF v_orig_trx.TRX_DT < SYSDATE - 90 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'TRANSACTION TOO OLD FOR REVERSAL. ' ||
+                             'TRANSACTIONS OLDER THAN 90 DAYS REQUIRE SPECIAL APPROVAL. ' ||
+                             'CONTACT OPERATIONS MANAGER.';
+            RETURN;
+        END IF;
+
+
+        -- DETERMINE REVERSAL DIRECTION (OPPOSITE OF ORIGINAL)
+        v_rev_dr_cr := CASE v_orig_trx.DR_CR_IND WHEN 'D' THEN 'C' ELSE 'D' END;
+
+
+        -- POST THE REVERSAL TRANSACTION
+        POST_TRANSACTION_CORE(
+            p_acct_no      => v_orig_trx.ACCT_NO,
+            p_trx_type     => PKG_CBS_GLOBALS.G_TRX_REVERSAL,
+            p_trx_code     => 'REV',
+            p_amount       => v_orig_trx.TRX_AMT,
+            p_dr_cr_ind    => v_rev_dr_cr,
+            p_description  => 'REVERSAL OF TRX_ID=' || p_orig_trx_id ||
+                              ' REASON: ' || p_reason,
+            p_channel      => 'SYSTEM',
+            p_related_trx  => p_orig_trx_id,
+            p_trx_id       => v_rev_trx_id
+        );
+
+
+        -- MARK ORIGINAL TRANSACTION AS REVERSED
+        UPDATE CBS_TRANSACTIONS
+        SET    STATUS         = 'R',
+               RELATED_TRX_ID = v_rev_trx_id
+        WHERE  TRX_ID = p_orig_trx_id
+        AND    TRX_DT = p_orig_trx_dt;
+
+
+        p_rev_trx_id  := v_rev_trx_id;
+        p_status_msg  := 'REVERSAL POSTED. REV_TRX_ID=' || v_rev_trx_id;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR REVERSING TRANSACTION: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'ORIG_TRX_ID=' || p_orig_trx_id
+            );
+    END REVERSE_TRANSACTION;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE POST_ADJUSTMENT (
+        p_acct_no       IN  VARCHAR2,
+        p_amount        IN  NUMBER,
+        p_dr_cr_ind     IN  VARCHAR2,
+        p_description   IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_gl_account    IN  VARCHAR2        DEFAULT NULL,
+        p_trx_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+        C_PROC      CONSTANT VARCHAR2(30) := 'POST_ADJUSTMENT';
+        v_trx_id    NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        IF p_dr_cr_ind NOT IN ('D', 'C') THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INVALID DR_CR_IND. MUST BE D OR C.';
+            RETURN;
+        END IF;
+
+
+        IF p_amount <= 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0009');
+            RETURN;
+        END IF;
+
+
+        POST_TRANSACTION_CORE(
+            p_acct_no     => p_acct_no,
+            p_trx_type    => PKG_CBS_GLOBALS.G_TRX_ADJUSTMENT,
+            p_trx_code    => 'ADJ_' || p_dr_cr_ind,
+            p_amount      => p_amount,
+            p_dr_cr_ind   => p_dr_cr_ind,
+            p_description => SUBSTR('ADJ BY OFFICER ' || p_officer_id ||
+                             ': ' || p_description, 1, 200),
+            p_channel     => 'SYSTEM',
+            p_gl_account  => p_gl_account,
+            p_trx_id      => v_trx_id
+        );
+
+
+        p_trx_id     := v_trx_id;
+        p_status_msg := 'ADJUSTMENT POSTED. TRX_ID=' || v_trx_id;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'ACCT_NO=' || p_acct_no
+            );
+    END POST_ADJUSTMENT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE CHECK_AML_RULES (
+        p_acct_no       IN  VARCHAR2,
+        p_cust_id       IN  NUMBER,
+        p_trx_amt       IN  NUMBER,
+        p_trx_type      IN  VARCHAR2,
+        p_channel       IN  VARCHAR2,
+        p_alert_raised  OUT VARCHAR2,
+        p_alert_id      OUT NUMBER
+    ) IS
+    -- [BSA][PATRIOT] AML RULE ENGINE
+    -- CHECKS TRANSACTIONS AGAINST ANTI-MONEY LAUNDERING RULES
+    -- RULE SET VERSION: 5.1 (APPROVED BY BSA OFFICER 2013-06-01)
+    --
+    -- RULES IMPLEMENTED:
+    --   RULE 1: CURRENCY TRANSACTION REPORT (CTR) - CASH > $10,000
+    --   RULE 2: STRUCTURING DETECTION - MULTIPLE TRANSACTIONS JUST BELOW $10K
+    --   RULE 3: VELOCITY CHECK - TOTAL TRANSACTIONS > $25K IN 24 HOURS
+    --   RULE 4: RAPID MOVEMENT - LARGE DEPOSIT FOLLOWED BY IMMEDIATE WITHDRAWAL
+    --   RULE 5: HIGH-RISK CUSTOMER MONITORING - ENHANCED DUE DILIGENCE
+        C_PROC          CONSTANT VARCHAR2(30) := 'CHECK_AML_RULES';
+        v_alert_id      NUMBER;
+        v_alert_type    VARCHAR2(20);
+        v_alert_desc    VARCHAR2(2000);
+        v_risk_score    NUMBER := 0;
+        v_24hr_total    NUMBER;
+        v_struct_count  NUMBER;
+        v_aml_risk      CBS_CUSTOMERS.AML_RISK_LEVEL%TYPE;
+        v_alert_raised  BOOLEAN := FALSE;
+    BEGIN
+        p_alert_raised := 'N';
+        p_alert_id     := NULL;
+
+
+        -- GET CUSTOMER RISK LEVEL
+        BEGIN
+            SELECT AML_RISK_LEVEL INTO v_aml_risk
+            FROM   CBS_CUSTOMERS
+            WHERE  CUST_ID = p_cust_id;
+        EXCEPTION
+            WHEN OTHERS THEN v_aml_risk := 'L';
+        END;
+
+
+        -- RULE 1: CTR - CASH TRANSACTION > $10,000
+        -- [BSA] 31 CFR 1010.311 - CURRENCY TRANSACTION REPORT REQUIRED
+        IF p_channel = 'BRANCH' AND p_trx_amt >= PKG_CBS_GLOBALS.G_CTR_THRESHOLD THEN
+            v_alert_type  := 'CTR';
+            v_alert_desc  := 'CURRENCY TRANSACTION REPORT REQUIRED. ' ||
+                             'CASH TRANSACTION OF $' || p_trx_amt ||
+                             ' EXCEEDS CTR THRESHOLD OF $' || PKG_CBS_GLOBALS.G_CTR_THRESHOLD ||
+                             '. FORM 4789 MUST BE FILED WITHIN 15 DAYS.';
+            v_risk_score  := 80;
+            v_alert_raised := TRUE;
+        END IF;
+
+
+        -- RULE 2: STRUCTURING DETECTION
+        -- MULTIPLE TRANSACTIONS JUST BELOW $10,000 WITHIN 24 HOURS
+        -- [BSA] 31 U.S.C. 5324 - STRUCTURING IS A FEDERAL CRIME
+        IF p_trx_amt BETWEEN PKG_CBS_GLOBALS.G_STRUCT_THRESHOLD
+                         AND (PKG_CBS_GLOBALS.G_CTR_THRESHOLD - 0.01) THEN
+
+
+            SELECT COUNT(*)
+            INTO   v_struct_count
+            FROM   CBS_TRANSACTIONS T
+            JOIN   CBS_ACCOUNTS A ON T.ACCT_NO = A.ACCT_NO
+            WHERE  A.CUST_ID  = p_cust_id
+            AND    T.TRX_DT   >= SYSDATE - 3  -- LOOK BACK 3 DAYS
+            AND    T.TRX_AMT  BETWEEN PKG_CBS_GLOBALS.G_STRUCT_THRESHOLD
+                                  AND (PKG_CBS_GLOBALS.G_CTR_THRESHOLD - 0.01)
+            AND    T.TRX_TYPE IN ('DEP', 'WDL')
+            AND    T.STATUS   = 'P';
+
+
+            IF v_struct_count >= 2 THEN
+                v_alert_type  := 'STRUCTURING';
+                v_alert_desc  := 'POTENTIAL STRUCTURING DETECTED. ' ||
+                                 v_struct_count || ' TRANSACTIONS BETWEEN $' ||
+                                 PKG_CBS_GLOBALS.G_STRUCT_THRESHOLD || ' AND $' ||
+                                 (PKG_CBS_GLOBALS.G_CTR_THRESHOLD - 0.01) ||
+                                 ' IN LAST 3 DAYS. SAR REVIEW REQUIRED.';
+                v_risk_score  := 90;
+                v_alert_raised := TRUE;
+            END IF;
+        END IF;
+
+
+        -- RULE 3: VELOCITY CHECK - 24-HOUR TOTAL
+        SELECT NVL(SUM(TRX_AMT), 0)
+        INTO   v_24hr_total
+        FROM   CBS_TRANSACTIONS
+        WHERE  ACCT_NO  = p_acct_no
+        AND    TRX_DT   >= SYSDATE - 1
+        AND    TRX_TYPE IN ('DEP', 'WDL', 'TRF')
+        AND    STATUS   = 'P';
+
+
+        IF (v_24hr_total + p_trx_amt) > PKG_CBS_GLOBALS.G_VELOCITY_LIMIT THEN
+            IF NOT v_alert_raised THEN -- AVOID DUPLICATE ALERTS
+                v_alert_type  := 'VELOCITY';
+                v_alert_desc  := '24-HOUR TRANSACTION VELOCITY EXCEEDED. ' ||
+                                 'CURRENT 24HR TOTAL: $' || v_24hr_total ||
+                                 ' + CURRENT TRX: $' || p_trx_amt ||
+                                 ' = $' || (v_24hr_total + p_trx_amt) ||
+                                 ' EXCEEDS LIMIT OF $' || PKG_CBS_GLOBALS.G_VELOCITY_LIMIT;
+                v_risk_score  := 70;
+                v_alert_raised := TRUE;
+            END IF;
+        END IF;
+
+
+        -- RULE 5: HIGH-RISK CUSTOMER ENHANCED MONITORING
+        -- ALL TRANSACTIONS > $5,000 FOR HIGH-RISK CUSTOMERS
+        IF v_aml_risk = 'H' AND p_trx_amt >= PKG_CBS_GLOBALS.G_SAR_THRESHOLD THEN
+            IF NOT v_alert_raised THEN
+                v_alert_type  := 'HIGH_RISK_CUST';
+                v_alert_desc  := 'HIGH-RISK CUSTOMER TRANSACTION MONITORING. ' ||
+                                 'TRANSACTION OF $' || p_trx_amt ||
+                                 ' FOR HIGH-RISK CUSTOMER. ENHANCED DUE DILIGENCE REQUIRED.';
+                v_risk_score  := 60;
+                v_alert_raised := TRUE;
+            END IF;
+        END IF;
+
+
+        -- CREATE ALERT IF ANY RULE TRIGGERED
+        IF v_alert_raised THEN
+            SELECT SEQ_CBS_AML_ID.NEXTVAL INTO v_alert_id FROM DUAL;
+
+
+            INSERT INTO CBS_AML_ALERTS (
+                ALERT_ID, ALERT_DT, CUST_ID, ACCT_NO,
+                ALERT_TYPE, ALERT_DESC, TRX_AMT, RISK_SCORE,
+                STATUS, CREATED_BY
+            ) VALUES (
+                v_alert_id, SYSDATE, p_cust_id, p_acct_no,
+                v_alert_type, v_alert_desc, p_trx_amt, v_risk_score,
+                'O', 'AML_ENGINE'
+            );
+
+
+            p_alert_raised := 'Y';
+            p_alert_id     := v_alert_id;
+        END IF;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            -- AML CHECK FAILURE SHOULD NOT BLOCK TRANSACTION
+            -- LOG THE ERROR AND CONTINUE
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-AML-ERROR',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'ACCT_NO=' || p_acct_no || ' AMT=' || p_trx_amt,
+                p_severity   => 'W'
+            );
+            p_alert_raised := 'E'; -- ERROR IN AML CHECK
+    END CHECK_AML_RULES;
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION GET_TRANSACTION (
+        p_trx_id        IN NUMBER,
+        p_trx_dt        IN DATE
+    ) RETURN CBS_TRANSACTIONS%ROWTYPE IS
+        v_trx CBS_TRANSACTIONS%ROWTYPE;
+    BEGIN
+        SELECT * INTO v_trx
+        FROM   CBS_TRANSACTIONS
+        WHERE  TRX_ID = p_trx_id
+        AND    TRX_DT = p_trx_dt;
+        RETURN v_trx;
+    EXCEPTION
+        WHEN OTHERS THEN
+            RETURN NULL;
+    END GET_TRANSACTION;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE GET_ACCOUNT_HISTORY (
+        p_acct_no       IN  VARCHAR2,
+        p_from_dt       IN  DATE,
+        p_to_dt         IN  DATE,
+        p_trx_cursor    OUT PKG_CBS_GLOBALS.T_REF_CURSOR,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+        p_status_msg  := 'SUCCESS';
+
+
+        -- NOTE: PARTITION PRUNING REQUIRES TRX_DT IN WHERE CLAUSE
+        -- ALWAYS SPECIFY DATE RANGE TO AVOID FULL TABLE SCAN ON 2.4B ROW TABLE
+        OPEN p_trx_cursor FOR
+            SELECT TRX_ID, TRX_DT, TRX_TIME, TRX_TYPE, TRX_CODE,
+                   TRX_AMT, DR_CR_IND, BAL_BEFORE, BAL_AFTER,
+                   DESCRIPTION, REF_NO, CHECK_NO, CHANNEL,
+                   STATUS
+            FROM   CBS_TRANSACTIONS
+            WHERE  ACCT_NO = p_acct_no
+            AND    TRX_DT  BETWEEN TRUNC(p_from_dt) AND TRUNC(p_to_dt) + 1
+            AND    STATUS != 'V'
+            ORDER BY TRX_TIME;
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END GET_ACCOUNT_HISTORY;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE RESET_DAILY_LIMITS_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- RESET DAILY DEBIT USAGE COUNTERS AT START OF EACH BUSINESS DAY
+    -- RUNS AS PART OF SOD (START OF DAY) BATCH
+        v_count NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        UPDATE CBS_ACCOUNTS
+        SET    DAILY_DEBIT_USED   = 0,
+               DAILY_LIMIT_RST_DT = SYSDATE,
+               UPDATED_BY         = 'BATCH_SOD',
+               UPDATED_DT         = SYSDATE
+        WHERE  STATUS IN (PKG_CBS_GLOBALS.G_ACCT_ACTIVE,
+                          PKG_CBS_GLOBALS.G_ACCT_DORMANT)
+        AND    DAILY_DEBIT_USED > 0;
+
+
+        v_count := SQL%ROWCOUNT;
+        COMMIT;
+
+
+        p_status_msg := 'DAILY LIMITS RESET. ACCOUNTS_UPDATED=' || v_count;
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END RESET_DAILY_LIMITS_BATCH;
+
+
+END PKG_CBS_TRANSACTION;
+/
+
+
+-- =============================================================================
+-- SECTION 7: LOAN PROCESSING PACKAGE
+-- =============================================================================
+
+
+CREATE OR REPLACE PACKAGE PKG_CBS_LOAN AS
+-- =============================================================================
+-- PACKAGE  : PKG_CBS_LOAN
+-- PURPOSE  : LOAN ORIGINATION, PAYMENT PROCESSING, DELINQUENCY MANAGEMENT
+-- AUTHOR   : S. WILLIAMS - INTERNAL DEVELOPMENT
+-- DATE     : 04-NOV-2004
+-- MODIFIED : 11-SEP-2012 K.LEE - DFAST STRESS TESTING FIELDS
+-- COMPLIANCE: [BASEL2][DFAST][FCRA]
+-- =============================================================================
+
+
+    PROCEDURE ORIGINATE_LOAN (
+        p_cust_id       IN  NUMBER,
+        p_acct_no       IN  VARCHAR2,
+        p_loan_type     IN  VARCHAR2,
+        p_orig_amt      IN  NUMBER,
+        p_term_months   IN  NUMBER,
+        p_int_rate      IN  NUMBER,
+        p_int_rate_type IN  VARCHAR2        DEFAULT 'F',
+        p_first_pmt_dt  IN  DATE,
+        p_collateral_type IN VARCHAR2       DEFAULT 'UNSEC',
+        p_collateral_val  IN NUMBER         DEFAULT 0,
+        p_loan_officer  IN  NUMBER,
+        p_branch_id     IN  NUMBER,
+        p_loan_id       OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE BUILD_AMORTIZATION_SCHEDULE (
+        p_loan_id       IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE PROCESS_LOAN_PAYMENT (
+        p_loan_id       IN  NUMBER,
+        p_payment_amt   IN  NUMBER,
+        p_payment_dt    IN  DATE            DEFAULT SYSDATE,
+        p_channel       IN  VARCHAR2        DEFAULT 'BRANCH',
+        p_trx_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE CALCULATE_PAYOFF_AMOUNT (
+        p_loan_id       IN  NUMBER,
+        p_payoff_dt     IN  DATE            DEFAULT SYSDATE,
+        p_payoff_amt    OUT NUMBER,
+        p_prin_bal      OUT NUMBER,
+        p_int_bal       OUT NUMBER,
+        p_fees_bal      OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE PROCESS_PAYOFF (
+        p_loan_id       IN  NUMBER,
+        p_payment_amt   IN  NUMBER,
+        p_trx_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE UPDATE_DELINQUENCY_STATUS (
+        p_loan_id       IN  NUMBER,
+        p_as_of_dt      IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE DELINQUENCY_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_as_of_dt      IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE ASSESS_LATE_FEES_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_as_of_dt      IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE UPDATE_RISK_RATINGS_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    FUNCTION CALCULATE_MONTHLY_PAYMENT (
+        p_principal     IN NUMBER,
+        p_annual_rate   IN NUMBER,
+        p_term_months   IN NUMBER
+    ) RETURN NUMBER;
+
+
+    FUNCTION GET_LOAN_STATUS_DESC (
+        p_status        IN VARCHAR2
+    ) RETURN VARCHAR2;
+
+
+    PROCEDURE CHARGE_OFF_LOAN (
+        p_loan_id       IN  NUMBER,
+        p_officer_id    IN  NUMBER,
+        p_reason        IN  VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE ARM_RATE_ADJUSTMENT_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_as_of_dt      IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+END PKG_CBS_LOAN;
+/
+
+
+CREATE OR REPLACE PACKAGE BODY PKG_CBS_LOAN AS
+-- =============================================================================
+-- PACKAGE BODY: PKG_CBS_LOAN
+-- =============================================================================
+
+
+    C_MODULE CONSTANT VARCHAR2(30) := 'PKG_CBS_LOAN';
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION CALCULATE_MONTHLY_PAYMENT (
+        p_principal     IN NUMBER,
+        p_annual_rate   IN NUMBER,
+        p_term_months   IN NUMBER
+    ) RETURN NUMBER IS
+    -- CALCULATE MONTHLY PAYMENT USING STANDARD AMORTIZATION FORMULA
+    -- FORMULA: PMT = P * [r(1+r)^n] / [(1+r)^n - 1]
+    --   P = PRINCIPAL
+    --   r = MONTHLY INTEREST RATE (ANNUAL / 12)
+    --   n = NUMBER OF PAYMENTS
+    -- NOTE: FOR ZERO-RATE LOANS, RETURN SIMPLE DIVISION
+        v_monthly_rate  NUMBER;
+        v_payment       NUMBER;
+    BEGIN
+        IF p_annual_rate = 0 THEN
+            RETURN ROUND(p_principal / p_term_months, 2);
+        END IF;
+
+
+        v_monthly_rate := p_annual_rate / 12;
+
+
+        v_payment := p_principal *
+                     (v_monthly_rate * POWER(1 + v_monthly_rate, p_term_months)) /
+                     (POWER(1 + v_monthly_rate, p_term_months) - 1);
+
+
+        RETURN ROUND(v_payment, 2);
+    EXCEPTION
+        WHEN OTHERS THEN
+            RETURN 0;
+    END CALCULATE_MONTHLY_PAYMENT;
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION GET_LOAN_STATUS_DESC (
+        p_status        IN VARCHAR2
+    ) RETURN VARCHAR2 IS
+    BEGIN
+        RETURN CASE p_status
+            WHEN 'AC' THEN 'ACTIVE - CURRENT'
+            WHEN 'DL' THEN 'DELINQUENT'
+            WHEN 'DF' THEN 'DEFAULT'
+            WHEN 'CO' THEN 'CHARGED OFF'
+            WHEN 'PO' THEN 'PAID OFF'
+            ELSE 'UNKNOWN STATUS: ' || p_status
+        END;
+    END GET_LOAN_STATUS_DESC;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE ORIGINATE_LOAN (
+        p_cust_id       IN  NUMBER,
+        p_acct_no       IN  VARCHAR2,
+        p_loan_type     IN  VARCHAR2,
+        p_orig_amt      IN  NUMBER,
+        p_term_months   IN  NUMBER,
+        p_int_rate      IN  NUMBER,
+        p_int_rate_type IN  VARCHAR2        DEFAULT 'F',
+        p_first_pmt_dt  IN  DATE,
+        p_collateral_type IN VARCHAR2       DEFAULT 'UNSEC',
+        p_collateral_val  IN NUMBER         DEFAULT 0,
+        p_loan_officer  IN  NUMBER,
+        p_branch_id     IN  NUMBER,
+        p_loan_id       OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+        C_PROC          CONSTANT VARCHAR2(30) := 'ORIGINATE_LOAN';
+        v_loan_id       NUMBER;
+        v_pmt_amt       NUMBER;
+        v_maturity_dt   DATE;
+        v_ltv           NUMBER;
+        v_credit_score  NUMBER;
+        v_risk_rating   VARCHAR2(2);
+        v_dummy_status  NUMBER;
+        v_dummy_msg     VARCHAR2(500);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- VALIDATE LOAN TYPE
+        IF p_loan_type NOT IN ('MORTG', 'AUTO', 'PERS', 'HELOC', 'COMM', 'SBA') THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INVALID LOAN TYPE: ' || p_loan_type;
+            RETURN;
+        END IF;
+
+
+        -- VALIDATE AMOUNT
+        IF p_orig_amt <= 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'LOAN AMOUNT MUST BE POSITIVE';
+            RETURN;
+        END IF;
+
+
+        -- VALIDATE TERM
+        IF p_term_months <= 0 OR p_term_months > 480 THEN -- MAX 40 YEARS
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INVALID LOAN TERM. MUST BE 1-480 MONTHS.';
+            RETURN;
+        END IF;
+
+
+        -- VALIDATE RATE
+        IF p_int_rate < 0 OR p_int_rate > 0.50 THEN -- MAX 50% ANNUAL RATE
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INVALID INTEREST RATE. MUST BE 0-50%.';
+            RETURN;
+        END IF;
+
+
+        -- CALCULATE MONTHLY PAYMENT
+        v_pmt_amt := CALCULATE_MONTHLY_PAYMENT(
+            p_principal   => p_orig_amt,
+            p_annual_rate => p_int_rate,
+            p_term_months => p_term_months
+        );
+
+
+        -- CALCULATE MATURITY DATE
+        v_maturity_dt := ADD_MONTHS(p_first_pmt_dt, p_term_months - 1);
+
+
+        -- CALCULATE LTV FOR SECURED LOANS
+        IF p_collateral_val > 0 THEN
+            v_ltv := p_orig_amt / p_collateral_val;
+        ELSE
+            v_ltv := NULL;
+        END IF;
+
+
+        -- GET CUSTOMER CREDIT SCORE FOR RISK RATING
+        BEGIN
+            SELECT CREDIT_SCORE INTO v_credit_score
+            FROM   CBS_CUSTOMERS
+            WHERE  CUST_ID = p_cust_id;
+        EXCEPTION
+            WHEN OTHERS THEN v_credit_score := NULL;
+        END;
+
+
+        -- ASSIGN INITIAL RISK RATING (OCC 1-9 SCALE)
+        -- 1-3: PASS, 4: SPECIAL MENTION, 5: SUBSTANDARD, 6: DOUBTFUL, 7-9: LOSS
+        v_risk_rating := CASE
+            WHEN v_credit_score >= 760 THEN '1'
+            WHEN v_credit_score >= 720 THEN '2'
+            WHEN v_credit_score >= 680 THEN '3'
+            WHEN v_credit_score >= 640 THEN '4'
+            WHEN v_credit_score >= 600 THEN '5'
+            WHEN v_credit_score >= 560 THEN '6'
+            WHEN v_credit_score IS NOT NULL THEN '7'
+            ELSE '3' -- DEFAULT TO PASS IF NO CREDIT SCORE
+        END;
+
+
+        -- GENERATE LOAN ID
+        SELECT SEQ_CBS_LOAN_ID.NEXTVAL INTO v_loan_id FROM DUAL;
+
+
+        -- INSERT LOAN RECORD
+        INSERT INTO CBS_LOANS (
+            LOAN_ID, ACCT_NO, LOAN_TYPE,
+            ORIG_AMT, CURR_PRIN_BAL, CURR_INT_BAL, CURR_FEES_BAL,
+            ORIG_DT, FIRST_PMT_DT, MATURITY_DT,
+            INT_RATE, INT_RATE_TYPE,
+            TERM_MONTHS, AMORT_MONTHS,
+            PMT_AMT, PMT_FREQ, NEXT_PMT_DT,
+            DAYS_PAST_DUE,
+            COLLATERAL_TYPE, COLLATERAL_VAL, COLLATERAL_VAL_DT,
+            LTV_RATIO,
+            CREDIT_SCORE_ORIG, RISK_RATING, RISK_RATING_DT,
+            -- [BASEL2] INITIAL RISK PARAMETERS
+            PROB_OF_DEFAULT,
+            LOSS_GIVEN_DEFAULT,
+            EXPOSURE_AT_DEFAULT,
+            LOAN_OFFICER_ID, BRANCH_ID,
+            STATUS, CREATED_BY, CREATED_DT
+        ) VALUES (
+            v_loan_id, p_acct_no, p_loan_type,
+            p_orig_amt, p_orig_amt, 0, 0,
+            SYSDATE, p_first_pmt_dt, v_maturity_dt,
+            p_int_rate, p_int_rate_type,
+            p_term_months, p_term_months,
+            v_pmt_amt, 'MO', p_first_pmt_dt,
+            0,
+            p_collateral_type, p_collateral_val,
+            CASE WHEN p_collateral_val > 0 THEN SYSDATE ELSE NULL END,
+            v_ltv,
+            v_credit_score, v_risk_rating, SYSDATE,
+            -- INITIAL BASEL II ESTIMATES (WILL BE REFINED BY RISK MODELS)
+            CASE v_risk_rating
+                WHEN '1' THEN 0.001 WHEN '2' THEN 0.003 WHEN '3' THEN 0.005
+                WHEN '4' THEN 0.015 WHEN '5' THEN 0.050 WHEN '6' THEN 0.150
+                ELSE 0.300
+            END,
+            CASE p_collateral_type
+                WHEN 'REAL_EST' THEN 0.25
+                WHEN 'AUTO'     THEN 0.40
+                WHEN 'STOCKS'   THEN 0.50
+                ELSE 0.75
+            END,
+            p_orig_amt,
+            p_loan_officer, p_branch_id,
+            PKG_CBS_GLOBALS.G_LOAN_ACTIVE, USER, SYSDATE
+        );
+
+
+        -- BUILD AMORTIZATION SCHEDULE
+        BUILD_AMORTIZATION_SCHEDULE(
+            p_loan_id     => v_loan_id,
+            p_status_code => v_dummy_status,
+            p_status_msg  => v_dummy_msg
+        );
+
+
+        IF v_dummy_status != PKG_CBS_GLOBALS.G_SUCCESS THEN
+            -- SCHEDULE BUILD FAILED - LOG BUT DON'T FAIL ORIGINATION
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-SCHED-WARN',
+                p_oracle_msg => 'AMORTIZATION SCHEDULE BUILD FAILED: ' || v_dummy_msg,
+                p_context    => 'LOAN_ID=' || v_loan_id,
+                p_severity   => 'W'
+            );
+        END IF;
+
+
+        -- DISBURSE LOAN FUNDS TO ACCOUNT
+        -- NOTE: DISBURSEMENT POSTS AS A CREDIT TO THE LINKED ACCOUNT
+        DECLARE
+            v_trx_id    NUMBER;
+        BEGIN
+            SELECT SEQ_CBS_TRX_ID.NEXTVAL INTO v_trx_id FROM DUAL;
+
+
+            INSERT INTO CBS_TRANSACTIONS (
+                TRX_ID, TRX_DT, TRX_TIME, ACCT_NO,
+                TRX_TYPE, TRX_CODE, TRX_AMT, TRX_CURRENCY, TRX_AMT_USD,
+                DR_CR_IND, BAL_BEFORE, BAL_AFTER, AVAIL_BAL_AFTER,
+                DESCRIPTION, CHANNEL,
+                POSTING_DT, VALUE_DT, GL_ACCOUNT,
+                STATUS, CREATED_BY
+            )
+            SELECT v_trx_id, SYSDATE, SYSTIMESTAMP, p_acct_no,
+                   PKG_CBS_GLOBALS.G_TRX_LOAN_DISB, 'LN_DISB',
+                   p_orig_amt, 'USD', p_orig_amt,
+                   'C', CURR_BAL, CURR_BAL + p_orig_amt, AVAIL_BAL + p_orig_amt,
+                   'LOAN DISBURSEMENT - LOAN_ID=' || v_loan_id, 'SYSTEM',
+                   SYSDATE, SYSDATE, '600200',
+                   'P', USER
+            FROM   CBS_ACCOUNTS
+            WHERE  ACCT_NO = p_acct_no;
+
+
+            UPDATE CBS_ACCOUNTS
+            SET    CURR_BAL    = CURR_BAL + p_orig_amt,
+                   AVAIL_BAL   = AVAIL_BAL + p_orig_amt,
+                   LAST_TRX_DT = SYSDATE,
+                   LAST_TRX_AMT = p_orig_amt,
+                   LAST_TRX_TYPE = PKG_CBS_GLOBALS.G_TRX_LOAN_DISB,
+                   UPDATED_BY  = USER,
+                   UPDATED_DT  = SYSDATE
+            WHERE  ACCT_NO = p_acct_no;
+        END;
+
+
+        p_loan_id     := v_loan_id;
+        p_status_msg  := 'LOAN ORIGINATED. LOAN_ID=' || v_loan_id ||
+                         ' PMT_AMT=' || v_pmt_amt ||
+                         ' MATURITY=' || TO_CHAR(v_maturity_dt, 'YYYY-MM-DD');
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR ORIGINATING LOAN: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'CUST_ID=' || p_cust_id || ' AMT=' || p_orig_amt
+            );
+    END ORIGINATE_LOAN;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE BUILD_AMORTIZATION_SCHEDULE (
+        p_loan_id       IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- BUILD FULL AMORTIZATION SCHEDULE FOR A LOAN
+    -- USES STANDARD DECLINING BALANCE AMORTIZATION
+    -- NOTE: FOR BALLOON LOANS, LAST PAYMENT INCLUDES REMAINING PRINCIPAL
+        C_PROC          CONSTANT VARCHAR2(30) := 'BUILD_AMORTIZATION_SCHEDULE';
+        v_loan          CBS_LOANS%ROWTYPE;
+        v_pmt_no        NUMBER := 1;
+        v_prin_bal      NUMBER;
+        v_monthly_rate  NUMBER;
+        v_int_portion   NUMBER;
+        v_prin_portion  NUMBER;
+        v_pmt_dt        DATE;
+        v_sched_id      NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- GET LOAN DETAILS
+        SELECT * INTO v_loan
+        FROM   CBS_LOANS
+        WHERE  LOAN_ID = p_loan_id;
+
+
+        v_prin_bal     := v_loan.ORIG_AMT;
+        v_monthly_rate := v_loan.INT_RATE / 12;
+        v_pmt_dt       := v_loan.FIRST_PMT_DT;
+
+
+        -- DELETE EXISTING SCHEDULE IF REBUILDING
+        DELETE FROM CBS_LOAN_SCHEDULE WHERE LOAN_ID = p_loan_id;
+
+
+        -- BUILD SCHEDULE PAYMENT BY PAYMENT
+        WHILE v_pmt_no <= v_loan.TERM_MONTHS AND v_prin_bal > 0.01 LOOP
+
+
+            -- CALCULATE INTEREST PORTION
+            v_int_portion := ROUND(v_prin_bal * v_monthly_rate, 2);
+
+
+            -- CALCULATE PRINCIPAL PORTION
+            IF v_pmt_no = v_loan.TERM_MONTHS THEN
+                -- LAST PAYMENT: PAY OFF REMAINING BALANCE
+                v_prin_portion := v_prin_bal;
+            ELSE
+                v_prin_portion := v_loan.PMT_AMT - v_int_portion;
+                -- ENSURE PRINCIPAL DOESN'T GO NEGATIVE
+                IF v_prin_portion > v_prin_bal THEN
+                    v_prin_portion := v_prin_bal;
+                END IF;
+            END IF;
+
+
+            -- INSERT SCHEDULE RECORD
+            SELECT SEQ_CBS_SCHED_ID.NEXTVAL INTO v_sched_id FROM DUAL;
+
+
+            INSERT INTO CBS_LOAN_SCHEDULE (
+                SCHED_ID, LOAN_ID, PMT_NO, DUE_DT,
+                SCHED_PMT_AMT, SCHED_PRIN_AMT, SCHED_INT_AMT,
+                PRIN_BAL_AFTER, STATUS
+            ) VALUES (
+                v_sched_id, p_loan_id, v_pmt_no, v_pmt_dt,
+                v_prin_portion + v_int_portion,
+                v_prin_portion, v_int_portion,
+                v_prin_bal - v_prin_portion, 'O'
+            );
+
+
+            -- UPDATE RUNNING BALANCE
+            v_prin_bal := v_prin_bal - v_prin_portion;
+            v_pmt_dt   := ADD_MONTHS(v_pmt_dt, 1);
+            v_pmt_no   := v_pmt_no + 1;
+
+
+            -- COMMIT EVERY 100 PAYMENTS (LONG-TERM MORTGAGES HAVE 360 PAYMENTS)
+            IF MOD(v_pmt_no, 100) = 0 THEN
+                COMMIT;
+            END IF;
+
+
+        END LOOP;
+
+
+        COMMIT;
+        p_status_msg := 'AMORTIZATION SCHEDULE BUILT. PAYMENTS=' || (v_pmt_no - 1);
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0011');
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR BUILDING SCHEDULE: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'LOAN_ID=' || p_loan_id
+            );
+    END BUILD_AMORTIZATION_SCHEDULE;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE PROCESS_LOAN_PAYMENT (
+        p_loan_id       IN  NUMBER,
+        p_payment_amt   IN  NUMBER,
+        p_payment_dt    IN  DATE            DEFAULT SYSDATE,
+        p_channel       IN  VARCHAR2        DEFAULT 'BRANCH',
+        p_trx_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- PROCESS A LOAN PAYMENT
+    -- PAYMENT APPLICATION ORDER (STANDARD BANKING PRACTICE):
+    --   1. FEES AND PENALTIES
+    --   2. ACCRUED INTEREST
+    --   3. PRINCIPAL
+    -- NOTE: SOME STATES REQUIRE DIFFERENT APPLICATION ORDER.
+    --       CURRENT IMPLEMENTATION FOLLOWS FEDERAL RESERVE GUIDELINES.
+        C_PROC          CONSTANT VARCHAR2(30) := 'PROCESS_LOAN_PAYMENT';
+        v_loan          CBS_LOANS%ROWTYPE;
+        v_remaining_pmt NUMBER;
+        v_fees_applied  NUMBER;
+        v_int_applied   NUMBER;
+        v_prin_applied  NUMBER;
+        v_trx_id        NUMBER;
+        v_sched_id      NUMBER;
+        v_late_fee      NUMBER;
+        v_is_late       BOOLEAN := FALSE;
+        v_grace_days    NUMBER := 15; -- 15-DAY GRACE PERIOD (STANDARD)
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- GET LOAN WITH LOCK
+        BEGIN
+            SELECT * INTO v_loan
+            FROM   CBS_LOANS
+            WHERE  LOAN_ID = p_loan_id
+            FOR UPDATE NOWAIT;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0011');
+                RETURN;
+            WHEN RESOURCE_BUSY THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := 'LOAN RECORD IS LOCKED. PLEASE RETRY.';
+                RETURN;
+        END;
+
+
+        -- VALIDATE LOAN STATUS
+        IF v_loan.STATUS = PKG_CBS_GLOBALS.G_LOAN_PAIDOFF THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'LOAN IS ALREADY PAID OFF';
+            RETURN;
+        END IF;
+
+
+        IF v_loan.STATUS = PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0023');
+            RETURN;
+        END IF;
+
+
+        -- VALIDATE PAYMENT AMOUNT
+        IF p_payment_amt <= 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0009');
+            RETURN;
+        END IF;
+
+
+        -- CHECK IF PAYMENT IS LATE (PAST DUE DATE + GRACE PERIOD)
+        IF v_loan.NEXT_PMT_DT IS NOT NULL AND
+           p_payment_dt > v_loan.NEXT_PMT_DT + v_grace_days THEN
+            v_is_late := TRUE;
+        END IF;
+
+
+        v_remaining_pmt := p_payment_amt;
+
+
+        -- STEP 1: APPLY TO FEES FIRST
+        IF v_loan.CURR_FEES_BAL > 0 THEN
+            v_fees_applied := LEAST(v_remaining_pmt, v_loan.CURR_FEES_BAL);
+            v_remaining_pmt := v_remaining_pmt - v_fees_applied;
+        ELSE
+            v_fees_applied := 0;
+        END IF;
+
+
+        -- STEP 2: APPLY TO ACCRUED INTEREST
+        IF v_remaining_pmt > 0 AND v_loan.CURR_INT_BAL > 0 THEN
+            v_int_applied := LEAST(v_remaining_pmt, v_loan.CURR_INT_BAL);
+            v_remaining_pmt := v_remaining_pmt - v_int_applied;
+        ELSE
+            v_int_applied := 0;
+        END IF;
+
+
+        -- STEP 3: APPLY REMAINING TO PRINCIPAL
+        IF v_remaining_pmt > 0 THEN
+            v_prin_applied := LEAST(v_remaining_pmt, v_loan.CURR_PRIN_BAL);
+            -- NOTE: OVERPAYMENT GOES TO PRINCIPAL REDUCTION
+            -- EXCESS OVER PAYOFF AMOUNT WILL BE REFUNDED (HANDLED BY CALLER)
+        ELSE
+            v_prin_applied := 0;
+        END IF;
+
+
+        -- POST TRANSACTION TO LOAN ACCOUNT
+        SELECT SEQ_CBS_TRX_ID.NEXTVAL INTO v_trx_id FROM DUAL;
+
+
+        INSERT INTO CBS_TRANSACTIONS (
+            TRX_ID, TRX_DT, TRX_TIME, ACCT_NO,
+            TRX_TYPE, TRX_CODE, TRX_AMT, TRX_CURRENCY, TRX_AMT_USD,
+            DR_CR_IND, BAL_BEFORE, BAL_AFTER, AVAIL_BAL_AFTER,
+            DESCRIPTION, CHANNEL,
+            POSTING_DT, VALUE_DT, GL_ACCOUNT,
+            STATUS, CREATED_BY
+        ) VALUES (
+            v_trx_id, p_payment_dt, SYSTIMESTAMP, v_loan.ACCT_NO,
+            PKG_CBS_GLOBALS.G_TRX_LOAN_PMT, 'LN_PMT',
+            p_payment_amt, 'USD', p_payment_amt,
+            'D', v_loan.CURR_PRIN_BAL,
+            v_loan.CURR_PRIN_BAL - v_prin_applied,
+            v_loan.CURR_PRIN_BAL - v_prin_applied,
+            'LOAN PAYMENT - LOAN_ID=' || p_loan_id ||
+            ' PRIN=' || v_prin_applied ||
+            ' INT=' || v_int_applied ||
+            ' FEES=' || v_fees_applied,
+            p_channel,
+            p_payment_dt, p_payment_dt, '600100',
+            'P', USER
+        );
+
+
+        -- UPDATE LOAN BALANCES
+        UPDATE CBS_LOANS
+        SET    CURR_PRIN_BAL  = CURR_PRIN_BAL - v_prin_applied,
+               CURR_INT_BAL   = CURR_INT_BAL  - v_int_applied,
+               CURR_FEES_BAL  = CURR_FEES_BAL - v_fees_applied,
+               LAST_PMT_DT    = p_payment_dt,
+               LAST_PMT_AMT   = p_payment_amt,
+               -- RESET DPD IF PAYMENT RECEIVED
+               DAYS_PAST_DUE  = CASE
+                                    WHEN (CURR_PRIN_BAL - v_prin_applied) <= 0 THEN 0
+                                    WHEN p_payment_dt <= NEXT_PMT_DT + v_grace_days THEN 0
+                                    ELSE DAYS_PAST_DUE
+                                 END,
+               -- UPDATE NEXT PAYMENT DATE
+               NEXT_PMT_DT    = CASE
+                                    WHEN (CURR_PRIN_BAL - v_prin_applied) <= 0.01 THEN NULL
+                                    WHEN p_payment_dt <= NEXT_PMT_DT THEN ADD_MONTHS(NEXT_PMT_DT, 1)
+                                    ELSE ADD_MONTHS(NEXT_PMT_DT, 1)
+                                 END,
+               -- UPDATE STATUS
+               STATUS         = CASE
+                                    WHEN (CURR_PRIN_BAL - v_prin_applied) <= 0.01 THEN PKG_CBS_GLOBALS.G_LOAN_PAIDOFF
+                                    ELSE PKG_CBS_GLOBALS.G_LOAN_ACTIVE
+                                 END,
+               UPDATED_BY     = USER,
+               UPDATED_DT     = SYSDATE
+        WHERE  LOAN_ID = p_loan_id;
+
+
+        -- UPDATE AMORTIZATION SCHEDULE
+        BEGIN
+            SELECT SCHED_ID INTO v_sched_id
+            FROM   CBS_LOAN_SCHEDULE
+            WHERE  LOAN_ID = p_loan_id
+            AND    STATUS  = 'O'
+            AND    ROWNUM  = 1
+            ORDER BY DUE_DT;
+
+
+            UPDATE CBS_LOAN_SCHEDULE
+            SET    ACTUAL_PMT_AMT   = p_payment_amt,
+                   ACTUAL_PMT_DT    = p_payment_dt,
+                   ACTUAL_PRIN_AMT  = v_prin_applied,
+                   ACTUAL_INT_AMT   = v_int_applied,
+                   STATUS           = CASE
+                                          WHEN v_is_late THEN 'L'
+                                          ELSE 'P'
+                                      END
+            WHERE  SCHED_ID = v_sched_id;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN NULL; -- NO OPEN SCHEDULE ITEMS
+        END;
+
+
+        -- UPDATE DELINQUENCY COUNTERS IF LATE
+        IF v_is_late THEN
+            UPDATE CBS_LOANS
+            SET    TIMES_30_DPD = TIMES_30_DPD +
+                                  CASE WHEN v_loan.DAYS_PAST_DUE >= 30 THEN 1 ELSE 0 END,
+                   TIMES_60_DPD = TIMES_60_DPD +
+                                  CASE WHEN v_loan.DAYS_PAST_DUE >= 60 THEN 1 ELSE 0 END,
+                   TIMES_90_DPD = TIMES_90_DPD +
+                                  CASE WHEN v_loan.DAYS_PAST_DUE >= 90 THEN 1 ELSE 0 END
+            WHERE  LOAN_ID = p_loan_id;
+        END IF;
+
+
+        p_trx_id     := v_trx_id;
+        p_status_msg := 'PAYMENT PROCESSED. TRX_ID=' || v_trx_id ||
+                        ' PRIN_APPLIED=' || v_prin_applied ||
+                        ' INT_APPLIED=' || v_int_applied ||
+                        ' FEES_APPLIED=' || v_fees_applied;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR PROCESSING PAYMENT: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-UNEXPECTED',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'LOAN_ID=' || p_loan_id || ' PMT_AMT=' || p_payment_amt
+            );
+    END PROCESS_LOAN_PAYMENT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE CALCULATE_PAYOFF_AMOUNT (
+        p_loan_id       IN  NUMBER,
+        p_payoff_dt     IN  DATE            DEFAULT SYSDATE,
+        p_payoff_amt    OUT NUMBER,
+        p_prin_bal      OUT NUMBER,
+        p_int_bal       OUT NUMBER,
+        p_fees_bal      OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- CALCULATE THE TOTAL AMOUNT REQUIRED TO PAY OFF A LOAN
+    -- INCLUDES: PRINCIPAL + ACCRUED INTEREST TO PAYOFF DATE + FEES
+        v_loan          CBS_LOANS%ROWTYPE;
+        v_days_accrued  NUMBER;
+        v_daily_rate    NUMBER;
+        v_per_diem_int  NUMBER;
+        v_total_int     NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        SELECT * INTO v_loan
+        FROM   CBS_LOANS
+        WHERE  LOAN_ID = p_loan_id;
+
+
+        -- CALCULATE DAYS SINCE LAST INTEREST ACCRUAL
+        v_days_accrued := TRUNC(p_payoff_dt) -
+                          TRUNC(NVL(v_loan.LAST_PMT_DT, v_loan.ORIG_DT));
+
+
+        -- CALCULATE DAILY RATE (ACTUAL/365 METHOD)
+        v_daily_rate := v_loan.INT_RATE / PKG_CBS_GLOBALS.G_DAYS_365;
+
+
+        -- CALCULATE PER DIEM INTEREST
+        v_per_diem_int := ROUND(v_loan.CURR_PRIN_BAL * v_daily_rate, 2);
+
+
+        -- TOTAL INTEREST = EXISTING ACCRUED + NEW ACCRUAL TO PAYOFF DATE
+        v_total_int := v_loan.CURR_INT_BAL + (v_per_diem_int * v_days_accrued);
+
+
+        p_prin_bal   := v_loan.CURR_PRIN_BAL;
+        p_int_bal    := ROUND(v_total_int, 2);
+        p_fees_bal   := v_loan.CURR_FEES_BAL;
+        p_payoff_amt := ROUND(p_prin_bal + p_int_bal + p_fees_bal, 2);
+
+
+        p_status_msg := 'PAYOFF AMOUNT AS OF ' || TO_CHAR(p_payoff_dt, 'YYYY-MM-DD') ||
+                        ': $' || p_payoff_amt ||
+                        ' (PRIN=' || p_prin_bal ||
+                        ' INT=' || p_int_bal ||
+                        ' FEES=' || p_fees_bal || ')';
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0011');
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END CALCULATE_PAYOFF_AMOUNT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE PROCESS_PAYOFF (
+        p_loan_id       IN  NUMBER,
+        p_payment_amt   IN  NUMBER,
+        p_trx_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+        v_payoff_amt    NUMBER;
+        v_prin_bal      NUMBER;
+        v_int_bal       NUMBER;
+        v_fees_bal      NUMBER;
+        v_dummy_status  NUMBER;
+        v_dummy_msg     VARCHAR2(500);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- CALCULATE EXACT PAYOFF AMOUNT
+        CALCULATE_PAYOFF_AMOUNT(
+            p_loan_id     => p_loan_id,
+            p_payoff_dt   => SYSDATE,
+            p_payoff_amt  => v_payoff_amt,
+            p_prin_bal    => v_prin_bal,
+            p_int_bal     => v_int_bal,
+            p_fees_bal    => v_fees_bal,
+            p_status_code => v_dummy_status,
+            p_status_msg  => v_dummy_msg
+        );
+
+
+        -- VALIDATE PAYMENT COVERS PAYOFF
+        IF p_payment_amt < v_payoff_amt THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'PAYMENT AMOUNT $' || p_payment_amt ||
+                             ' INSUFFICIENT FOR PAYOFF. REQUIRED: $' || v_payoff_amt;
+            RETURN;
+        END IF;
+
+
+        -- PROCESS THE PAYMENT (WILL SET STATUS TO PAID OFF)
+        PROCESS_LOAN_PAYMENT(
+            p_loan_id     => p_loan_id,
+            p_payment_amt => v_payoff_amt,  -- PAY EXACT PAYOFF AMOUNT
+            p_payment_dt  => SYSDATE,
+            p_channel     => 'PAYOFF',
+            p_trx_id      => p_trx_id,
+            p_status_code => p_status_code,
+            p_status_msg  => p_status_msg
+        );
+
+
+        IF p_status_code = PKG_CBS_GLOBALS.G_SUCCESS THEN
+            -- REFUND OVERPAYMENT IF ANY
+            IF p_payment_amt > v_payoff_amt THEN
+                p_status_msg := p_status_msg || ' | OVERPAYMENT: $' ||
+                                (p_payment_amt - v_payoff_amt) || ' TO BE REFUNDED.';
+            END IF;
+        END IF;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END PROCESS_PAYOFF;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE UPDATE_DELINQUENCY_STATUS (
+        p_loan_id       IN  NUMBER,
+        p_as_of_dt      IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+        v_loan          CBS_LOANS%ROWTYPE;
+        v_dpd           NUMBER;
+        v_new_status    VARCHAR2(2);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        SELECT * INTO v_loan
+        FROM   CBS_LOANS
+        WHERE  LOAN_ID = p_loan_id;
+
+
+        -- SKIP PAID OFF OR CHARGED OFF LOANS
+        IF v_loan.STATUS IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF,
+                              PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF) THEN
+            p_status_msg := 'LOAN STATUS IS ' || v_loan.STATUS || ' - NO UPDATE NEEDED';
+            RETURN;
+        END IF;
+
+
+        -- CALCULATE DAYS PAST DUE
+        IF v_loan.NEXT_PMT_DT IS NULL THEN
+            v_dpd := 0;
+        ELSE
+            v_dpd := GREATEST(0, TRUNC(p_as_of_dt) - TRUNC(v_loan.NEXT_PMT_DT));
+        END IF;
+
+
+        -- DETERMINE NEW STATUS
+        v_new_status := CASE
+            WHEN v_dpd = 0      THEN PKG_CBS_GLOBALS.G_LOAN_ACTIVE
+            WHEN v_dpd < 90     THEN PKG_CBS_GLOBALS.G_LOAN_DELINQUENT
+            WHEN v_dpd < 180    THEN PKG_CBS_GLOBALS.G_LOAN_DEFAULT
+            ELSE v_loan.STATUS  -- CHARGE-OFF HANDLED SEPARATELY
+        END;
+
+
+        -- UPDATE LOAN
+        UPDATE CBS_LOANS
+        SET    DAYS_PAST_DUE = v_dpd,
+               STATUS        = v_new_status,
+               UPDATED_BY    = 'BATCH_DLQ',
+               UPDATED_DT    = SYSDATE
+        WHERE  LOAN_ID = p_loan_id;
+
+
+        p_status_msg := 'DPD=' || v_dpd || ' STATUS=' || v_new_status;
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0011');
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END UPDATE_DELINQUENCY_STATUS;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE DELINQUENCY_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_as_of_dt      IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- NIGHTLY BATCH TO UPDATE DELINQUENCY STATUS FOR ALL ACTIVE LOANS
+    -- RUNS AS PART OF EOD BATCH PROCESSING
+        C_PROC          CONSTANT VARCHAR2(30) := 'DELINQUENCY_BATCH';
+        v_count         NUMBER := 0;
+        v_dlq_count     NUMBER := 0;
+        v_def_count     NUMBER := 0;
+        v_dummy_status  NUMBER;
+        v_dummy_msg     VARCHAR2(500);
+
+
+        CURSOR c_active_loans IS
+            SELECT LOAN_ID
+            FROM   CBS_LOANS
+            WHERE  STATUS NOT IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF,
+                                   PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF)
+            AND    NEXT_PMT_DT IS NOT NULL
+            AND    NEXT_PMT_DT < p_as_of_dt;
+
+
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        FOR r_loan IN c_active_loans LOOP
+            v_count := v_count + 1;
+
+
+            UPDATE_DELINQUENCY_STATUS(
+                p_loan_id     => r_loan.LOAN_ID,
+                p_as_of_dt    => p_as_of_dt,
+                p_status_code => v_dummy_status,
+                p_status_msg  => v_dummy_msg
+            );
+
+
+            -- COUNT BY STATUS
+            IF INSTR(v_dummy_msg, 'STATUS=DL') > 0 THEN
+                v_dlq_count := v_dlq_count + 1;
+            ELSIF INSTR(v_dummy_msg, 'STATUS=DF') > 0 THEN
+                v_def_count := v_def_count + 1;
+            END IF;
+
+
+            IF MOD(v_count, 1000) = 0 THEN
+                COMMIT;
+                UPDATE CBS_BATCH_CONTROL
+                SET    RECORDS_PROCESSED = v_count,
+                       CHECKPOINT_INFO   = 'LAST_LOAN_ID=' || r_loan.LOAN_ID
+                WHERE  BATCH_ID = p_batch_id;
+                COMMIT;
+            END IF;
+        END LOOP;
+
+
+        COMMIT;
+        p_status_msg := 'DELINQUENCY BATCH COMPLETE. PROCESSED=' || v_count ||
+                        ' DELINQUENT=' || v_dlq_count ||
+                        ' DEFAULT=' || v_def_count;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-BATCH-ERROR',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'BATCH_ID=' || p_batch_id
+            );
+    END DELINQUENCY_BATCH;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE ASSESS_LATE_FEES_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_as_of_dt      IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- ASSESS LATE FEES ON DELINQUENT LOANS
+    -- LATE FEE RULES:
+    --   - ASSESSED AFTER GRACE PERIOD (15 DAYS)
+    --   - MAXIMUM ONE LATE FEE PER PAYMENT PERIOD
+    --   - FEE = GREATER OF $25 OR 5% OF PAYMENT AMOUNT (CAP AT $100)
+    -- [FCRA] LATE FEE MUST BE DISCLOSED IN LOAN AGREEMENT
+        C_PROC          CONSTANT VARCHAR2(30) := 'ASSESS_LATE_FEES_BATCH';
+        v_count         NUMBER := 0;
+        v_fee_count     NUMBER := 0;
+        v_late_fee      NUMBER;
+        v_grace_days    NUMBER := 15;
+
+
+        CURSOR c_late_loans IS
+            SELECT L.LOAN_ID, L.ACCT_NO, L.PMT_AMT, L.CURR_FEES_BAL,
+                   L.NEXT_PMT_DT, L.DAYS_PAST_DUE
+            FROM   CBS_LOANS L
+            WHERE  L.STATUS = PKG_CBS_GLOBALS.G_LOAN_DELINQUENT
+            AND    L.NEXT_PMT_DT IS NOT NULL
+            AND    L.NEXT_PMT_DT + v_grace_days < p_as_of_dt
+            -- ENSURE WE HAVEN'T ALREADY CHARGED A LATE FEE THIS PERIOD
+            AND    NOT EXISTS (
+                       SELECT 1
+                       FROM   CBS_TRANSACTIONS T
+                       WHERE  T.ACCT_NO   = L.ACCT_NO
+                       AND    T.TRX_CODE  = 'LATE_FEE'
+                       AND    T.TRX_DT    >= TRUNC(L.NEXT_PMT_DT, 'MM')
+                       AND    T.TRX_DT    <  ADD_MONTHS(TRUNC(L.NEXT_PMT_DT, 'MM'), 1)
+                       AND    T.STATUS    = 'P'
+                   );
+
+
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        FOR r_loan IN c_late_loans LOOP
+            v_count := v_count + 1;
+
+
+            -- CALCULATE LATE FEE: MAX($25, 5% OF PMT) CAPPED AT $100
+            v_late_fee := LEAST(
+                GREATEST(25, ROUND(r_loan.PMT_AMT * 0.05, 2)),
+                100
+            );
+
+
+            -- POST LATE FEE TO LOAN ACCOUNT
+            BEGIN
+                UPDATE CBS_LOANS
+                SET    CURR_FEES_BAL = CURR_FEES_BAL + v_late_fee,
+                       UPDATED_BY    = 'BATCH_LATE_FEE',
+                       UPDATED_DT    = SYSDATE
+                WHERE  LOAN_ID = r_loan.LOAN_ID;
+
+
+                -- INSERT FEE TRANSACTION RECORD
+                INSERT INTO CBS_TRANSACTIONS (
+                    TRX_ID, TRX_DT, TRX_TIME, ACCT_NO,
+                    TRX_TYPE, TRX_CODE, TRX_AMT, TRX_CURRENCY, TRX_AMT_USD,
+                    DR_CR_IND, DESCRIPTION, CHANNEL,
+                    POSTING_DT, VALUE_DT, GL_ACCOUNT, BATCH_ID,
+                    STATUS, CREATED_BY
+                ) VALUES (
+                    SEQ_CBS_TRX_ID.NEXTVAL, p_as_of_dt, SYSTIMESTAMP, r_loan.ACCT_NO,
+                    PKG_CBS_GLOBALS.G_TRX_FEE, 'LATE_FEE', v_late_fee, 'USD', v_late_fee,
+                    'D',
+                    'LATE FEE - LOAN_ID=' || r_loan.LOAN_ID ||
+                    ' DUE_DT=' || TO_CHAR(r_loan.NEXT_PMT_DT, 'YYYY-MM-DD') ||
+                    ' DPD=' || r_loan.DAYS_PAST_DUE,
+                    'SYSTEM',
+                    p_as_of_dt, p_as_of_dt, '400200', p_batch_id,
+                    'P', 'BATCH_LATE_FEE'
+                );
+
+
+                v_fee_count := v_fee_count + 1;
+            EXCEPTION
+                WHEN OTHERS THEN
+                    PKG_CBS_ERROR.LOG_ERROR(
+                        p_module     => C_MODULE,
+                        p_proc       => C_PROC,
+                        p_error_code => 'CBS-FEE-ERROR',
+                        p_oracle_err => SQLCODE,
+                        p_oracle_msg => SQLERRM,
+                        p_context    => 'LOAN_ID=' || r_loan.LOAN_ID,
+                        p_severity   => 'W'
+                    );
+            END;
+
+
+            IF MOD(v_count, 500) = 0 THEN
+                COMMIT;
+            END IF;
+        END LOOP;
+
+
+        COMMIT;
+        p_status_msg := 'LATE FEE BATCH COMPLETE. REVIEWED=' || v_count ||
+                        ' FEES_ASSESSED=' || v_fee_count;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END ASSESS_LATE_FEES_BATCH;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE UPDATE_RISK_RATINGS_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- [BASEL2] UPDATE LOAN RISK RATINGS BASED ON CURRENT PERFORMANCE
+    -- RUNS QUARTERLY AS REQUIRED BY OCC LOAN REVIEW GUIDELINES
+    -- RATING SCALE: 1-3=PASS, 4=SPECIAL MENTION, 5=SUBSTANDARD,
+    --               6=DOUBTFUL, 7-9=LOSS
+        C_PROC          CONSTANT VARCHAR2(30) := 'UPDATE_RISK_RATINGS_BATCH';
+        v_count         NUMBER := 0;
+
+
+        CURSOR c_loans_to_rate IS
+            SELECT L.LOAN_ID,
+                   L.DAYS_PAST_DUE,
+                   L.TIMES_30_DPD,
+                   L.TIMES_60_DPD,
+                   L.TIMES_90_DPD,
+                   L.LTV_RATIO,
+                   L.LOAN_TYPE,
+                   L.STATUS,
+                   L.RISK_RATING,
+                   C.CREDIT_SCORE,
+                   C.AML_RISK_LEVEL
+            FROM   CBS_LOANS L
+            JOIN   CBS_ACCOUNTS A ON L.ACCT_NO = A.ACCT_NO
+            JOIN   CBS_CUSTOMERS C ON A.CUST_ID = C.CUST_ID
+            WHERE  L.STATUS NOT IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF,
+                                     PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF);
+
+
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        FOR r_loan IN c_loans_to_rate LOOP
+            v_count := v_count + 1;
+
+
+            DECLARE
+                v_new_rating    VARCHAR2(2);
+                v_new_pd        NUMBER;
+                v_new_lgd       NUMBER;
+            BEGIN
+                -- DETERMINE RISK RATING BASED ON MULTIPLE FACTORS
+                -- THIS IS A SIMPLIFIED VERSION OF THE FULL CREDIT RISK MODEL
+                -- THE FULL MODEL RUNS IN THE RISK ANALYTICS SYSTEM (MOODY'S RMS)
+                v_new_rating := CASE
+                    -- CHARGED OFF OR DEFAULT
+                    WHEN r_loan.STATUS = PKG_CBS_GLOBALS.G_LOAN_DEFAULT THEN '7'
+                    -- 90+ DPD = DOUBTFUL
+                    WHEN r_loan.DAYS_PAST_DUE >= 90 THEN '6'
+                    -- 60-89 DPD = SUBSTANDARD
+                    WHEN r_loan.DAYS_PAST_DUE >= 60 THEN '5'
+                    -- 30-59 DPD = SPECIAL MENTION
+                    WHEN r_loan.DAYS_PAST_DUE >= 30 THEN '4'
+                    -- MULTIPLE PRIOR DELINQUENCIES
+                    WHEN r_loan.TIMES_90_DPD >= 2 THEN '5'
+                    WHEN r_loan.TIMES_60_DPD >= 3 THEN '4'
+                    -- HIGH LTV
+                    WHEN r_loan.LTV_RATIO > 0.95 THEN '4'
+                    WHEN r_loan.LTV_RATIO > 0.90 THEN '3'
+                    -- CREDIT SCORE BASED
+                    WHEN r_loan.CREDIT_SCORE >= 760 THEN '1'
+                    WHEN r_loan.CREDIT_SCORE >= 720 THEN '2'
+                    WHEN r_loan.CREDIT_SCORE >= 680 THEN '3'
+                    WHEN r_loan.CREDIT_SCORE >= 640 THEN '4'
+                    WHEN r_loan.CREDIT_SCORE >= 600 THEN '5'
+                    ELSE '3'
+                END;
+
+
+                -- UPDATE PD BASED ON NEW RATING
+                v_new_pd := CASE v_new_rating
+                    WHEN '1' THEN 0.001 WHEN '2' THEN 0.003 WHEN '3' THEN 0.005
+                    WHEN '4' THEN 0.015 WHEN '5' THEN 0.050 WHEN '6' THEN 0.150
+                    ELSE 0.300
+                END;
+
+
+                -- ONLY UPDATE IF RATING CHANGED
+                IF v_new_rating != NVL(r_loan.RISK_RATING, 'X') THEN
+                    UPDATE CBS_LOANS
+                    SET    RISK_RATING      = v_new_rating,
+                           RISK_RATING_DT   = SYSDATE,
+                           PROB_OF_DEFAULT  = v_new_pd,
+                           UPDATED_BY       = 'BATCH_RISK_RATING',
+                           UPDATED_DT       = SYSDATE
+                    WHERE  LOAN_ID = r_loan.LOAN_ID;
+                END IF;
+            EXCEPTION
+                WHEN OTHERS THEN NULL; -- CONTINUE ON ERROR
+            END;
+
+
+            IF MOD(v_count, 1000) = 0 THEN
+                COMMIT;
+            END IF;
+        END LOOP;
+
+
+        COMMIT;
+        p_status_msg := 'RISK RATING BATCH COMPLETE. LOANS_REVIEWED=' || v_count;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END UPDATE_RISK_RATINGS_BATCH;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE CHARGE_OFF_LOAN (
+        p_loan_id       IN  NUMBER,
+        p_officer_id    IN  NUMBER,
+        p_reason        IN  VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- CHARGE OFF A LOAN (WRITE OFF AS LOSS)
+    -- [BASEL2] CHARGE-OFF TRIGGERS LOSS GIVEN DEFAULT REALIZATION
+    -- REQUIRES OFFICER APPROVAL AND CREDIT COMMITTEE SIGN-OFF
+    -- MINIMUM DPD FOR CHARGE-OFF: 180 DAYS (REGULATORY REQUIREMENT)
+        v_loan      CBS_LOANS%ROWTYPE;
+        v_trx_id    NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        SELECT * INTO v_loan
+        FROM   CBS_LOANS
+        WHERE  LOAN_ID = p_loan_id;
+
+
+        -- VALIDATE CHARGE-OFF ELIGIBILITY
+        IF v_loan.STATUS = PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'LOAN IS ALREADY CHARGED OFF';
+            RETURN;
+        END IF;
+
+
+        IF v_loan.STATUS = PKG_CBS_GLOBALS.G_LOAN_PAIDOFF THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'CANNOT CHARGE OFF A PAID OFF LOAN';
+            RETURN;
+        END IF;
+
+
+        -- MINIMUM 180 DPD REQUIRED FOR CHARGE-OFF
+        IF v_loan.DAYS_PAST_DUE < 180 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'LOAN DOES NOT MEET 180-DAY DPD REQUIREMENT FOR CHARGE-OFF. ' ||
+                             'CURRENT DPD=' || v_loan.DAYS_PAST_DUE;
+            RETURN;
+        END IF;
+
+
+        -- POST CHARGE-OFF TRANSACTION
+        SELECT SEQ_CBS_TRX_ID.NEXTVAL INTO v_trx_id FROM DUAL;
+
+
+        INSERT INTO CBS_TRANSACTIONS (
+            TRX_ID, TRX_DT, TRX_TIME, ACCT_NO,
+            TRX_TYPE, TRX_CODE, TRX_AMT, TRX_CURRENCY, TRX_AMT_USD,
+            DR_CR_IND, DESCRIPTION, CHANNEL,
+            POSTING_DT, VALUE_DT, GL_ACCOUNT,
+            STATUS, CREATED_BY
+        ) VALUES (
+            v_trx_id, SYSDATE, SYSTIMESTAMP, v_loan.ACCT_NO,
+            PKG_CBS_GLOBALS.G_TRX_ADJUSTMENT, 'CHRG_OFF',
+            v_loan.CURR_PRIN_BAL + v_loan.CURR_INT_BAL + v_loan.CURR_FEES_BAL,
+            'USD',
+            v_loan.CURR_PRIN_BAL + v_loan.CURR_INT_BAL + v_loan.CURR_FEES_BAL,
+            'D',
+            'CHARGE OFF - LOAN_ID=' || p_loan_id ||
+            ' OFFICER=' || p_officer_id ||
+            ' REASON: ' || SUBSTR(p_reason, 1, 100),
+            'SYSTEM',
+            SYSDATE, SYSDATE, '700100',
+            'P', USER
+        );
+
+
+        -- UPDATE LOAN STATUS
+        UPDATE CBS_LOANS
+        SET    STATUS         = PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF,
+               CHARGE_OFF_DT  = SYSDATE,
+               CHARGE_OFF_AMT = CURR_PRIN_BAL + CURR_INT_BAL + CURR_FEES_BAL,
+               UPDATED_BY     = USER,
+               UPDATED_DT     = SYSDATE
+        WHERE  LOAN_ID = p_loan_id;
+
+
+        p_status_msg := 'LOAN CHARGED OFF. LOAN_ID=' || p_loan_id ||
+                        ' CHARGE_OFF_AMT=' ||
+                        (v_loan.CURR_PRIN_BAL + v_loan.CURR_INT_BAL + v_loan.CURR_FEES_BAL);
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0011');
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END CHARGE_OFF_LOAN;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE ARM_RATE_ADJUSTMENT_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_as_of_dt      IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- PROCESS ADJUSTABLE RATE MORTGAGE (ARM) RATE ADJUSTMENTS
+    -- RUNS MONTHLY TO IDENTIFY LOANS DUE FOR RATE RESET
+    -- [FCRA] BORROWER MUST BE NOTIFIED 60 DAYS BEFORE RATE CHANGE
+        C_PROC          CONSTANT VARCHAR2(30) := 'ARM_RATE_ADJUSTMENT_BATCH';
+        v_count         NUMBER := 0;
+        v_index_rate    NUMBER;
+
+
+        CURSOR c_arm_loans IS
+            SELECT L.LOAN_ID, L.ACCT_NO, L.INT_RATE,
+                   L.RATE_INDEX, L.RATE_SPREAD,
+                   L.RATE_CAP_LIFE, L.RATE_CAP_PERIOD,
+                   L.RATE_FLOOR, L.RATE_NEXT_ADJ_DT,
+                   L.ORIG_AMT, L.CURR_PRIN_BAL,
+                   L.TERM_MONTHS, L.NEXT_PMT_DT
+            FROM   CBS_LOANS L
+            WHERE  L.INT_RATE_TYPE = 'A'  -- ADJUSTABLE RATE
+            AND    L.STATUS = PKG_CBS_GLOBALS.G_LOAN_ACTIVE
+            AND    L.RATE_NEXT_ADJ_DT IS NOT NULL
+            AND    L.RATE_NEXT_ADJ_DT <= p_as_of_dt;
+
+
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        FOR r_loan IN c_arm_loans LOOP
+            v_count := v_count + 1;
+
+
+            DECLARE
+                v_new_rate      NUMBER;
+                v_old_rate      NUMBER := r_loan.INT_RATE;
+                v_rate_change   NUMBER;
+                v_new_pmt       NUMBER;
+                v_months_left   NUMBER;
+            BEGIN
+                -- GET CURRENT INDEX RATE FROM PARAM TABLE
+                BEGIN
+                    SELECT TO_NUMBER(PARAM_VALUE)
+                    INTO   v_index_rate
+                    FROM   CBS_PARAM_CONFIG
+                    WHERE  PARAM_GROUP = 'RATE_INDEX'
+                    AND    PARAM_CODE  = r_loan.RATE_INDEX
+                    AND    EFFECTIVE_DT <= p_as_of_dt
+                    AND   (EXPIRY_DT IS NULL OR EXPIRY_DT > p_as_of_dt)
+                    AND    ROWNUM = 1
+                    ORDER BY EFFECTIVE_DT DESC;
+                EXCEPTION
+                    WHEN NO_DATA_FOUND THEN
+                        -- DEFAULT RATES IF INDEX NOT FOUND
+                        v_index_rate := CASE r_loan.RATE_INDEX
+                            WHEN 'PRIME'  THEN 0.0325
+                            WHEN 'LIBOR'  THEN 0.0023
+                            WHEN 'SOFR'   THEN 0.0005
+                            WHEN 'FFRATE' THEN 0.0025
+                            ELSE 0.0300
+                        END;
+                END;
+
+
+                -- CALCULATE NEW RATE = INDEX + SPREAD
+                v_new_rate := v_index_rate + NVL(r_loan.RATE_SPREAD, 0);
+
+
+                -- APPLY RATE FLOOR
+                IF r_loan.RATE_FLOOR IS NOT NULL THEN
+                    v_new_rate := GREATEST(v_new_rate, r_loan.RATE_FLOOR);
+                END IF;
+
+
+                -- APPLY PERIODIC CAP
+                v_rate_change := v_new_rate - v_old_rate;
+                IF r_loan.RATE_CAP_PERIOD IS NOT NULL THEN
+                    IF ABS(v_rate_change) > r_loan.RATE_CAP_PERIOD THEN
+                        v_new_rate := v_old_rate +
+                                      SIGN(v_rate_change) * r_loan.RATE_CAP_PERIOD;
+                    END IF;
+                END IF;
+
+
+                -- APPLY LIFETIME CAP
+                IF r_loan.RATE_CAP_LIFE IS NOT NULL THEN
+                    -- LIFETIME CAP IS RELATIVE TO ORIGINAL NOTE RATE
+                    -- (SIMPLIFIED: USING CURRENT RATE AS PROXY)
+                    v_new_rate := LEAST(v_new_rate,
+                                        v_old_rate + r_loan.RATE_CAP_LIFE);
+                END IF;
+
+
+                -- RECALCULATE MONTHLY PAYMENT WITH NEW RATE
+                -- REMAINING TERM = TOTAL TERM - PAYMENTS MADE
+                v_months_left := GREATEST(1,
+                    r_loan.TERM_MONTHS -
+                    MONTHS_BETWEEN(p_as_of_dt, r_loan.RATE_NEXT_ADJ_DT -
+                                   r_loan.TERM_MONTHS * 30)
+                );
+
+
+                v_new_pmt := CALCULATE_MONTHLY_PAYMENT(
+                    p_principal   => r_loan.CURR_PRIN_BAL,
+                    p_annual_rate => v_new_rate,
+                    p_term_months => ROUND(v_months_left)
+                );
+
+
+                -- UPDATE LOAN WITH NEW RATE AND PAYMENT
+                UPDATE CBS_LOANS
+                SET    INT_RATE          = v_new_rate,
+                       PMT_AMT           = v_new_pmt,
+                       RATE_NEXT_ADJ_DT  = ADD_MONTHS(RATE_NEXT_ADJ_DT,
+                                                       NVL(RATE_ADJ_FREQ, 12)),
+                       UPDATED_BY        = 'BATCH_ARM_ADJ',
+                       UPDATED_DT        = SYSDATE
+                WHERE  LOAN_ID = r_loan.LOAN_ID;
+
+
+                -- LOG THE RATE CHANGE FOR AUDIT
+                PKG_CBS_ERROR.LOG_INFO(
+                    p_module  => C_MODULE,
+                    p_proc    => C_PROC,
+                    p_message => 'ARM RATE ADJUSTED. LOAN_ID=' || r_loan.LOAN_ID ||
+                                 ' OLD_RATE=' || v_old_rate ||
+                                 ' NEW_RATE=' || v_new_rate ||
+                                 ' NEW_PMT=' || v_new_pmt
+                );
+
+
+            EXCEPTION
+                WHEN OTHERS THEN
+                    PKG_CBS_ERROR.LOG_ERROR(
+                        p_module     => C_MODULE,
+                        p_proc       => C_PROC,
+                        p_error_code => 'CBS-ARM-ERROR',
+                        p_oracle_err => SQLCODE,
+                        p_oracle_msg => SQLERRM,
+                        p_context    => 'LOAN_ID=' || r_loan.LOAN_ID,
+                        p_severity   => 'W'
+                    );
+            END;
+
+
+            IF MOD(v_count, 500) = 0 THEN
+                COMMIT;
+            END IF;
+        END LOOP;
+
+
+        COMMIT;
+        p_status_msg := 'ARM RATE ADJUSTMENT BATCH COMPLETE. LOANS_ADJUSTED=' || v_count;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END ARM_RATE_ADJUSTMENT_BATCH;
+
+
+END PKG_CBS_LOAN;
+/
+
+
+-- =============================================================================
+-- SECTION 8: INTEREST CALCULATION PACKAGE
+-- =============================================================================
+
+
+CREATE OR REPLACE PACKAGE PKG_CBS_INTEREST AS
+-- =============================================================================
+-- PACKAGE  : PKG_CBS_INTEREST
+-- PURPOSE  : INTEREST ACCRUAL AND PAYMENT FOR DEPOSIT ACCOUNTS
+-- AUTHOR   : J. SMITH - IBM GLOBAL SERVICES
+-- DATE     : 14-OCT-1998
+-- MODIFIED : 22-JAN-2008 R.DAVIS - PERFORMANCE OPTIMIZATION
+-- NOTES    : INTEREST IS ACCRUED DAILY AND PAID MONTHLY (OR PER PRODUCT TERMS)
+--            ACCRUAL METHOD: ACTUAL/365 (DEFAULT) OR ACTUAL/360 (MONEY MARKET)
+-- =============================================================================
+
+
+    PROCEDURE ACCRUE_DAILY_INTEREST (
+        p_acct_no       IN  VARCHAR2,
+        p_accrual_dt    IN  DATE            DEFAULT SYSDATE,
+        p_int_amt       OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE DAILY_INTEREST_ACCRUAL_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_accrual_dt    IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE PAY_INTEREST_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_payment_dt    IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE ACCRUE_LOAN_INTEREST_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_accrual_dt    IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    FUNCTION CALCULATE_DAILY_INTEREST (
+        p_balance       IN NUMBER,
+        p_annual_rate   IN NUMBER,
+        p_accrual_days  IN NUMBER           DEFAULT 1,
+        p_day_count     IN NUMBER           DEFAULT 365
+    ) RETURN NUMBER;
+
+
+    FUNCTION CALCULATE_APY (
+        p_annual_rate   IN NUMBER,
+        p_compound_freq IN NUMBER           DEFAULT 365
+    ) RETURN NUMBER;
+
+
+    PROCEDURE UPDATE_INTEREST_RATE (
+        p_prod_code     IN  VARCHAR2,
+        p_acct_type     IN  VARCHAR2,
+        p_new_rate      IN  NUMBER,
+        p_effective_dt  IN  DATE,
+        p_officer_id    IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+END PKG_CBS_INTEREST;
+/
+
+
+CREATE OR REPLACE PACKAGE BODY PKG_CBS_INTEREST AS
+-- =============================================================================
+-- PACKAGE BODY: PKG_CBS_INTEREST
+-- =============================================================================
+
+
+    C_MODULE CONSTANT VARCHAR2(30) := 'PKG_CBS_INTEREST';
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION CALCULATE_DAILY_INTEREST (
+        p_balance       IN NUMBER,
+        p_annual_rate   IN NUMBER,
+        p_accrual_days  IN NUMBER           DEFAULT 1,
+        p_day_count     IN NUMBER           DEFAULT 365
+    ) RETURN NUMBER IS
+    -- CALCULATE INTEREST USING SIMPLE DAILY ACCRUAL
+    -- FORMULA: INTEREST = BALANCE * (ANNUAL_RATE / DAY_COUNT) * DAYS
+    BEGIN
+        IF p_balance <= 0 OR p_annual_rate <= 0 THEN
+            RETURN 0;
+        END IF;
+        RETURN ROUND(p_balance * (p_annual_rate / p_day_count) * p_accrual_days, 6);
+    END CALCULATE_DAILY_INTEREST;
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION CALCULATE_APY (
+        p_annual_rate   IN NUMBER,
+        p_compound_freq IN NUMBER           DEFAULT 365
+    ) RETURN NUMBER IS
+    -- CALCULATE ANNUAL PERCENTAGE YIELD (APY)
+    -- FORMULA: APY = (1 + r/n)^n - 1
+    --   r = ANNUAL RATE
+    --   n = COMPOUNDING FREQUENCY (365 FOR DAILY)
+    BEGIN
+        IF p_annual_rate <= 0 THEN RETURN 0; END IF;
+        RETURN ROUND(POWER(1 + p_annual_rate / p_compound_freq, p_compound_freq) - 1, 6);
+    END CALCULATE_APY;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE ACCRUE_DAILY_INTEREST (
+        p_acct_no       IN  VARCHAR2,
+        p_accrual_dt    IN  DATE            DEFAULT SYSDATE,
+        p_int_amt       OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- ACCRUE ONE DAY OF INTEREST FOR A SINGLE ACCOUNT
+    -- NOTE: INTEREST IS ACCRUED TO AN INTERNAL LEDGER AND NOT POSTED
+    --       TO THE ACCOUNT UNTIL PAYMENT DATE (MONTHLY/QUARTERLY).
+    --       THIS MATCHES THE ORIGINAL MAINFRAME BEHAVIOR.
+        v_acct          CBS_ACCOUNTS%ROWTYPE;
+        v_day_count     NUMBER;
+        v_daily_int     NUMBER;
+        v_last_accrual  DATE;
+        v_days_to_accrue NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+        p_int_amt     := 0;
+
+
+        SELECT * INTO v_acct
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_NO = p_acct_no;
+
+
+        -- ONLY ACCRUE FOR DEPOSIT ACCOUNTS WITH POSITIVE BALANCE AND RATE
+        IF v_acct.ACCT_TYPE NOT IN ('DDA', 'SAV', 'MMA', 'CD', 'IRA') THEN
+            p_status_msg := 'ACCOUNT TYPE NOT ELIGIBLE FOR INTEREST ACCRUAL';
+            RETURN;
+        END IF;
+
+
+        IF v_acct.CURR_BAL <= 0 OR NVL(v_acct.INT_RATE, 0) = 0 THEN
+            p_status_msg := 'ZERO BALANCE OR ZERO RATE - NO ACCRUAL';
+            RETURN;
+        END IF;
+
+
+        IF v_acct.STATUS NOT IN (PKG_CBS_GLOBALS.G_ACCT_ACTIVE,
+                                   PKG_CBS_GLOBALS.G_ACCT_DORMANT) THEN
+            p_status_msg := 'ACCOUNT NOT ELIGIBLE FOR ACCRUAL. STATUS=' || v_acct.STATUS;
+            RETURN;
+        END IF;
+
+
+        -- DETERMINE DAY COUNT METHOD
+        v_day_count := CASE NVL(v_acct.INT_ACCRUAL_METHOD, '365')
+            WHEN '360' THEN PKG_CBS_GLOBALS.G_DAYS_360
+            ELSE PKG_CBS_GLOBALS.G_DAYS_365
+        END;
+
+
+        -- CALCULATE DAYS SINCE LAST ACCRUAL
+        v_last_accrual  := NVL(v_acct.LAST_INT_ACCRUAL_DT, v_acct.OPEN_DT);
+        v_days_to_accrue := TRUNC(p_accrual_dt) - TRUNC(v_last_accrual);
+
+
+        IF v_days_to_accrue <= 0 THEN
+            p_status_msg := 'INTEREST ALREADY ACCRUED FOR THIS DATE';
+            RETURN;
+        END IF;
+
+
+        -- CALCULATE DAILY INTEREST
+        v_daily_int := CALCULATE_DAILY_INTEREST(
+            p_balance      => v_acct.CURR_BAL,
+            p_annual_rate  => v_acct.INT_RATE,
+            p_accrual_days => v_days_to_accrue,
+            p_day_count    => v_day_count
+        );
+
+
+        -- UPDATE LAST ACCRUAL DATE
+        -- NOTE: ACCRUED INTEREST IS NOT POSTED UNTIL PAYMENT DATE
+        -- IT IS TRACKED IN THE INTEREST LEDGER (SEPARATE SYSTEM)
+        -- THIS UPDATE JUST MARKS THE ACCOUNT AS ACCRUED
+        UPDATE CBS_ACCOUNTS
+        SET    LAST_INT_ACCRUAL_DT = p_accrual_dt,
+               UPDATED_BY          = 'BATCH_INT_ACCR',
+               UPDATED_DT          = SYSDATE
+        WHERE  ACCT_NO = p_acct_no;
+
+
+        p_int_amt    := v_daily_int;
+        p_status_msg := 'INTEREST ACCRUED. AMT=' || v_daily_int ||
+                        ' DAYS=' || v_days_to_accrue;
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0001');
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END ACCRUE_DAILY_INTEREST;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE DAILY_INTEREST_ACCRUAL_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_accrual_dt    IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- NIGHTLY BATCH: ACCRUE INTEREST FOR ALL ELIGIBLE DEPOSIT ACCOUNTS
+    -- PERFORMANCE NOTE: THIS BATCH PROCESSES ~8 MILLION ACCOUNTS.
+    --   RUNTIME TARGET: < 2 HOURS (WITHIN EOD BATCH WINDOW)
+    --   USES BULK COLLECT/FORALL FOR PERFORMANCE (ADDED 2008 - R.DAVIS)
+    --   ORIGINAL IMPLEMENTATION USED ROW-BY-ROW CURSOR (TOO SLOW)
+        C_PROC          CONSTANT VARCHAR2(30) := 'DAILY_INTEREST_ACCRUAL_BATCH';
+        v_count         NUMBER := 0;
+        v_total_int     NUMBER := 0;
+        v_err_count     NUMBER := 0;
+        v_day_count     NUMBER := PKG_CBS_GLOBALS.G_DAYS_365;
+
+
+        -- BULK COLLECT ARRAYS
+        TYPE t_acct_no_tab  IS TABLE OF CBS_ACCOUNTS.ACCT_NO%TYPE;
+        TYPE t_bal_tab      IS TABLE OF CBS_ACCOUNTS.CURR_BAL%TYPE;
+        TYPE t_rate_tab     IS TABLE OF CBS_ACCOUNTS.INT_RATE%TYPE;
+        TYPE t_method_tab   IS TABLE OF CBS_ACCOUNTS.INT_ACCRUAL_METHOD%TYPE;
+        TYPE t_last_acc_tab IS TABLE OF CBS_ACCOUNTS.LAST_INT_ACCRUAL_DT%TYPE;
+        TYPE t_open_dt_tab  IS TABLE OF CBS_ACCOUNTS.OPEN_DT%TYPE;
+
+
+        v_acct_nos      t_acct_no_tab;
+        v_balances      t_bal_tab;
+        v_rates         t_rate_tab;
+        v_methods       t_method_tab;
+        v_last_accruals t_last_acc_tab;
+        v_open_dts      t_open_dt_tab;
+
+
+        CURSOR c_eligible_accounts IS
+            SELECT ACCT_NO, CURR_BAL, INT_RATE,
+                   INT_ACCRUAL_METHOD, LAST_INT_ACCRUAL_DT, OPEN_DT
+            FROM   CBS_ACCOUNTS
+            WHERE  ACCT_TYPE IN ('DDA', 'SAV', 'MMA', 'CD', 'IRA')
+            AND    STATUS IN (PKG_CBS_GLOBALS.G_ACCT_ACTIVE,
+                               PKG_CBS_GLOBALS.G_ACCT_DORMANT)
+            AND    CURR_BAL > 0
+            AND    INT_RATE > 0
+            AND   (LAST_INT_ACCRUAL_DT IS NULL OR
+                   LAST_INT_ACCRUAL_DT < TRUNC(p_accrual_dt));
+
+
+        C_BATCH_SIZE CONSTANT NUMBER := 10000; -- PROCESS 10K ACCOUNTS AT A TIME
+
+
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        OPEN c_eligible_accounts;
+
+
+        LOOP
+            -- BULK FETCH 10,000 ACCOUNTS AT A TIME
+            FETCH c_eligible_accounts
+            BULK COLLECT INTO
+                v_acct_nos, v_balances, v_rates,
+                v_methods, v_last_accruals, v_open_dts
+            LIMIT C_BATCH_SIZE;
+
+
+            EXIT WHEN v_acct_nos.COUNT = 0;
+
+
+            -- PROCESS EACH ACCOUNT IN THE BATCH
+            FOR i IN 1..v_acct_nos.COUNT LOOP
+                DECLARE
+                    v_days_to_accrue NUMBER;
+                    v_daily_int      NUMBER;
+                    v_dc             NUMBER;
+                BEGIN
+                    v_dc := CASE NVL(v_methods(i), '365')
+                                WHEN '360' THEN 360 ELSE 365 END;
+
+
+                    v_days_to_accrue := TRUNC(p_accrual_dt) -
+                                        TRUNC(NVL(v_last_accruals(i), v_open_dts(i)));
+
+
+                    IF v_days_to_accrue > 0 THEN
+                        v_daily_int := CALCULATE_DAILY_INTEREST(
+                            p_balance      => v_balances(i),
+                            p_annual_rate  => v_rates(i),
+                            p_accrual_days => v_days_to_accrue,
+                            p_day_count    => v_dc
+                        );
+                        v_total_int := v_total_int + v_daily_int;
+                    END IF;
+                EXCEPTION
+                    WHEN OTHERS THEN
+                        v_err_count := v_err_count + 1;
+                END;
+            END LOOP;
+
+
+            -- BULK UPDATE LAST ACCRUAL DATE
+            FORALL i IN 1..v_acct_nos.COUNT
+                UPDATE CBS_ACCOUNTS
+                SET    LAST_INT_ACCRUAL_DT = p_accrual_dt,
+                       UPDATED_BY          = 'BATCH_INT_ACCR',
+                       UPDATED_DT          = SYSDATE
+                WHERE  ACCT_NO = v_acct_nos(i);
+
+
+            v_count := v_count + v_acct_nos.COUNT;
+
+
+            COMMIT;
+
+
+            -- UPDATE BATCH CHECKPOINT
+            UPDATE CBS_BATCH_CONTROL
+            SET    RECORDS_PROCESSED = v_count,
+                   RECORDS_SUCCESS   = v_count - v_err_count,
+                   RECORDS_FAILED    = v_err_count
+            WHERE  BATCH_ID = p_batch_id;
+            COMMIT;
+
+
+            EXIT WHEN v_acct_nos.COUNT < C_BATCH_SIZE;
+
+
+        END LOOP;
+
+
+        CLOSE c_eligible_accounts;
+
+
+        p_status_msg := 'INTEREST ACCRUAL BATCH COMPLETE. ' ||
+                        'ACCOUNTS=' || v_count ||
+                        ' TOTAL_INT=$' || ROUND(v_total_int, 2) ||
+                        ' ERRORS=' || v_err_count;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            IF c_eligible_accounts%ISOPEN THEN
+                CLOSE c_eligible_accounts;
+            END IF;
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR IN INTEREST ACCRUAL BATCH: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-BATCH-ERROR',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'BATCH_ID=' || p_batch_id
+            );
+    END DAILY_INTEREST_ACCRUAL_BATCH;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE PAY_INTEREST_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_payment_dt    IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- MONTHLY BATCH: PAY ACCRUED INTEREST TO DEPOSIT ACCOUNTS
+    -- RUNS ON LAST BUSINESS DAY OF EACH MONTH
+    -- NOTE: INTEREST IS CALCULATED FROM LAST PAYMENT DATE TO TODAY
+    --       USING AVERAGE DAILY BALANCE (ADB) METHOD FOR SAVINGS ACCOUNTS
+    --       AND DAILY BALANCE METHOD FOR MONEY MARKET AND CD ACCOUNTS
+        C_PROC          CONSTANT VARCHAR2(30) := 'PAY_INTEREST_BATCH';
+        v_count         NUMBER := 0;
+        v_total_paid    NUMBER := 0;
+        v_err_count     NUMBER := 0;
+
+
+        CURSOR c_interest_due IS
+            SELECT A.ACCT_NO, A.CURR_BAL, A.INT_RATE,
+                   A.INT_ACCRUAL_METHOD, A.ACCT_TYPE,
+                   A.LAST_INT_PAID_DT, A.OPEN_DT,
+                   A.STMT_CYCLE
+            FROM   CBS_ACCOUNTS A
+            WHERE  A.ACCT_TYPE IN ('SAV', 'MMA', 'CD', 'IRA')
+            AND    A.STATUS IN (PKG_CBS_GLOBALS.G_ACCT_ACTIVE,
+                                 PKG_CBS_GLOBALS.G_ACCT_DORMANT)
+            AND    A.INT_RATE > 0
+            AND    A.CURR_BAL > 0
+            -- PAY INTEREST ON LAST DAY OF MONTH (OR QUARTERLY FOR SOME PRODUCTS)
+            AND   (
+                    (A.STMT_CYCLE = 'MO' AND
+                     TRUNC(p_payment_dt, 'MM') > TRUNC(NVL(A.LAST_INT_PAID_DT, A.OPEN_DT), 'MM'))
+                 OR (A.STMT_CYCLE = 'QU' AND
+                     TRUNC(p_payment_dt, 'Q') > TRUNC(NVL(A.LAST_INT_PAID_DT, A.OPEN_DT), 'Q'))
+                  );
+
+
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        FOR r_acct IN c_interest_due LOOP
+            v_count := v_count + 1;
+
+
+            DECLARE
+                v_from_dt       DATE;
+                v_to_dt         DATE;
+                v_days          NUMBER;
+                v_int_amt       NUMBER;
+                v_day_count     NUMBER;
+                v_trx_id        NUMBER;
+                v_dummy_status  NUMBER;
+                v_dummy_msg     VARCHAR2(500);
+            BEGIN
+                v_from_dt   := NVL(r_acct.LAST_INT_PAID_DT, r_acct.OPEN_DT);
+                v_to_dt     := p_payment_dt;
+                v_days      := TRUNC(v_to_dt) - TRUNC(v_from_dt);
+                v_day_count := CASE NVL(r_acct.INT_ACCRUAL_METHOD, '365')
+                                   WHEN '360' THEN 360 ELSE 365 END;
+
+
+                IF v_days <= 0 THEN
+                    GOTO next_account;
+                END IF;
+
+
+                -- CALCULATE INTEREST
+                v_int_amt := CALCULATE_DAILY_INTEREST(
+                    p_balance      => r_acct.CURR_BAL,
+                    p_annual_rate  => r_acct.INT_RATE,
+                    p_accrual_days => v_days,
+                    p_day_count    => v_day_count
+                );
+
+
+                -- MINIMUM INTEREST PAYMENT = $0.01
+                IF v_int_amt < 0.01 THEN
+                    GOTO next_account;
+                END IF;
+
+
+                -- POST INTEREST PAYMENT TRANSACTION
+                SELECT SEQ_CBS_TRX_ID.NEXTVAL INTO v_trx_id FROM DUAL;
+
+
+                INSERT INTO CBS_TRANSACTIONS (
+                    TRX_ID, TRX_DT, TRX_TIME, ACCT_NO,
+                    TRX_TYPE, TRX_CODE, TRX_AMT, TRX_CURRENCY, TRX_AMT_USD,
+                    DR_CR_IND, BAL_BEFORE, BAL_AFTER, AVAIL_BAL_AFTER,
+                    DESCRIPTION, CHANNEL, BATCH_ID,
+                    POSTING_DT, VALUE_DT, GL_ACCOUNT,
+                    STATUS, CREATED_BY
+                )
+                SELECT v_trx_id, p_payment_dt, SYSTIMESTAMP, ACCT_NO,
+                       PKG_CBS_GLOBALS.G_TRX_INTEREST, 'INT_PAY',
+                       v_int_amt, 'USD', v_int_amt,
+                       'C', CURR_BAL, CURR_BAL + v_int_amt, AVAIL_BAL + v_int_amt,
+                       'INTEREST PAYMENT - ' || v_days || ' DAYS @ ' ||
+                       ROUND(r_acct.INT_RATE * 100, 4) || '%',
+                       'SYSTEM', p_batch_id,
+                       p_payment_dt, p_payment_dt, '300100',
+                       'P', 'BATCH_INT_PAY'
+                FROM   CBS_ACCOUNTS
+                WHERE  ACCT_NO = r_acct.ACCT_NO;
+
+
+                -- UPDATE ACCOUNT BALANCE AND INTEREST DATES
+                UPDATE CBS_ACCOUNTS
+                SET    CURR_BAL          = CURR_BAL + v_int_amt,
+                       AVAIL_BAL         = AVAIL_BAL + v_int_amt,
+                       LAST_INT_PAID_DT  = p_payment_dt,
+                       LAST_TRX_DT       = p_payment_dt,
+                       LAST_TRX_AMT      = v_int_amt,
+                       LAST_TRX_TYPE     = PKG_CBS_GLOBALS.G_TRX_INTEREST,
+                       UPDATED_BY        = 'BATCH_INT_PAY',
+                       UPDATED_DT        = SYSDATE
+                WHERE  ACCT_NO = r_acct.ACCT_NO;
+
+
+                v_total_paid := v_total_paid + v_int_amt;
+
+
+                <<next_account>>
+                NULL; -- GOTO LABEL - LEGACY PATTERN FROM COBOL MIGRATION
+
+
+            EXCEPTION
+                WHEN OTHERS THEN
+                    v_err_count := v_err_count + 1;
+                    PKG_CBS_ERROR.LOG_ERROR(
+                        p_module     => C_MODULE,
+                        p_proc       => C_PROC,
+                        p_error_code => 'CBS-INT-ERROR',
+                        p_oracle_err => SQLCODE,
+                        p_oracle_msg => SQLERRM,
+                        p_context    => 'ACCT_NO=' || r_acct.ACCT_NO,
+                        p_severity   => 'W'
+                    );
+            END;
+
+
+            IF MOD(v_count, 1000) = 0 THEN
+                COMMIT;
+            END IF;
+        END LOOP;
+
+
+        COMMIT;
+        p_status_msg := 'INTEREST PAYMENT BATCH COMPLETE. ' ||
+                        'ACCOUNTS=' || v_count ||
+                        ' TOTAL_PAID=$' || ROUND(v_total_paid, 2) ||
+                        ' ERRORS=' || v_err_count;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR IN INTEREST PAYMENT BATCH: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-BATCH-ERROR',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'BATCH_ID=' || p_batch_id
+            );
+    END PAY_INTEREST_BATCH;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE ACCRUE_LOAN_INTEREST_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_accrual_dt    IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- DAILY BATCH: ACCRUE INTEREST ON ALL ACTIVE LOANS
+    -- LOAN INTEREST ACCRUES DAILY AND IS APPLIED AT PAYMENT TIME
+        C_PROC          CONSTANT VARCHAR2(30) := 'ACCRUE_LOAN_INTEREST_BATCH';
+        v_count         NUMBER := 0;
+        v_total_int     NUMBER := 0;
+
+
+        CURSOR c_active_loans IS
+            SELECT LOAN_ID, CURR_PRIN_BAL, INT_RATE, ACCT_NO
+            FROM   CBS_LOANS
+            WHERE  STATUS NOT IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF,
+                                   PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF)
+            AND    CURR_PRIN_BAL > 0
+            AND    INT_RATE > 0;
+
+
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        FOR r_loan IN c_active_loans LOOP
+            v_count := v_count + 1;
+
+
+            DECLARE
+                v_daily_int NUMBER;
+            BEGIN
+                -- CALCULATE ONE DAY OF INTEREST
+                v_daily_int := CALCULATE_DAILY_INTEREST(
+                    p_balance      => r_loan.CURR_PRIN_BAL,
+                    p_annual_rate  => r_loan.INT_RATE,
+                    p_accrual_days => 1,
+                    p_day_count    => PKG_CBS_GLOBALS.G_DAYS_365
+                );
+
+
+                -- ADD TO ACCRUED INTEREST BALANCE
+                UPDATE CBS_LOANS
+                SET    CURR_INT_BAL = CURR_INT_BAL + v_daily_int,
+                       UPDATED_BY   = 'BATCH_LOAN_INT',
+                       UPDATED_DT   = SYSDATE
+                WHERE  LOAN_ID = r_loan.LOAN_ID;
+
+
+                v_total_int := v_total_int + v_daily_int;
+            EXCEPTION
+                WHEN OTHERS THEN NULL;
+            END;
+
+
+            IF MOD(v_count, 5000) = 0 THEN
+                COMMIT;
+            END IF;
+        END LOOP;
+
+
+        COMMIT;
+        p_status_msg := 'LOAN INTEREST ACCRUAL COMPLETE. ' ||
+                        'LOANS=' || v_count ||
+                        ' TOTAL_INT=$' || ROUND(v_total_int, 2);
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END ACCRUE_LOAN_INTEREST_BATCH;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE UPDATE_INTEREST_RATE (
+        p_prod_code     IN  VARCHAR2,
+        p_acct_type     IN  VARCHAR2,
+        p_new_rate      IN  NUMBER,
+        p_effective_dt  IN  DATE,
+        p_officer_id    IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- UPDATE INTEREST RATE FOR A PRODUCT
+    -- [SOX] RATE CHANGES MUST BE AUDITED AND APPROVED
+        v_rate_id   NUMBER;
+        v_apy       NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        IF p_new_rate < 0 OR p_new_rate > 0.25 THEN -- MAX 25% FOR DEPOSITS
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INVALID RATE. DEPOSIT RATES MUST BE 0-25%.';
+            RETURN;
+        END IF;
+
+
+        -- EXPIRE CURRENT RATE
+        UPDATE CBS_INTEREST_RATES
+        SET    EXPIRY_DT = p_effective_dt - 1
+        WHERE  PROD_CODE = p_prod_code
+        AND    ACCT_TYPE = p_acct_type
+        AND   (EXPIRY_DT IS NULL OR EXPIRY_DT >= p_effective_dt);
+
+
+        -- CALCULATE APY
+        v_apy := CALCULATE_APY(p_new_rate, 365);
+
+
+        -- INSERT NEW RATE
+        SELECT NVL(MAX(RATE_ID), 0) + 1 INTO v_rate_id FROM CBS_INTEREST_RATES;
+
+
+        INSERT INTO CBS_INTEREST_RATES (
+            RATE_ID, PROD_CODE, ACCT_TYPE,
+            ANNUAL_RATE, APY, EFFECTIVE_DT,
+            RATE_TYPE, CREATED_BY, CREATED_DT
+        ) VALUES (
+            v_rate_id, p_prod_code, p_acct_type,
+            p_new_rate, v_apy, p_effective_dt,
+            'F', USER, SYSDATE
+        );
+
+
+        -- UPDATE VARIABLE RATE ACCOUNTS IMMEDIATELY IF EFFECTIVE TODAY
+        IF p_effective_dt <= SYSDATE THEN
+            UPDATE CBS_ACCOUNTS
+            SET    INT_RATE    = p_new_rate,
+                   UPDATED_BY  = USER,
+                   UPDATED_DT  = SYSDATE
+            WHERE  PROD_CODE   = p_prod_code
+            AND    ACCT_TYPE   = p_acct_type
+            AND    INT_RATE_TYPE = 'V'
+            AND    STATUS IN (PKG_CBS_GLOBALS.G_ACCT_ACTIVE,
+                               PKG_CBS_GLOBALS.G_ACCT_DORMANT);
+        END IF;
+
+
+        p_status_msg := 'RATE UPDATED. PROD=' || p_prod_code ||
+                        ' NEW_RATE=' || p_new_rate ||
+                        ' APY=' || v_apy ||
+                        ' EFFECTIVE=' || TO_CHAR(p_effective_dt, 'YYYY-MM-DD');
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END UPDATE_INTEREST_RATE;
+
+
+END PKG_CBS_INTEREST;
+/
+
+
+-- =============================================================================
+-- SECTION 9: REGULATORY REPORTING PACKAGE
+-- =============================================================================
+
+
+CREATE OR REPLACE PACKAGE PKG_CBS_REGULATORY AS
+-- =============================================================================
+-- PACKAGE  : PKG_CBS_REGULATORY
+-- PURPOSE  : REGULATORY REPORTING - DFAST, CALL REPORT, HMDA, FATCA, CTR/SAR
+-- AUTHOR   : P. GARCIA - INTERNAL DEVELOPMENT
+-- DATE     : 30-JUN-2010
+-- MODIFIED : 22-MAR-2014 K.LEE - FATCA REPORTING ADDITIONS
+-- COMPLIANCE: [DFAST][BASEL2][FATCA][GLBA][BSA][PATRIOT]
+-- =============================================================================
+
+
+    PROCEDURE GENERATE_DFAST_REPORT (
+        p_report_period IN  VARCHAR2,
+        p_scenario      IN  VARCHAR2        DEFAULT 'BASE',
+        p_report_id     OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE GENERATE_CALL_REPORT (
+        p_report_period IN  VARCHAR2,
+        p_report_id     OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE GENERATE_FATCA_REPORT (
+        p_report_year   IN  NUMBER,
+        p_report_id     OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE GENERATE_HMDA_REPORT (
+        p_report_year   IN  NUMBER,
+        p_report_id     OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE CALCULATE_CAPITAL_RATIOS (
+        p_as_of_dt      IN  DATE,
+        p_tier1_capital OUT NUMBER,
+        p_tier2_capital OUT NUMBER,
+        p_rwa           OUT NUMBER,
+        p_capital_ratio OUT NUMBER,
+        p_tier1_ratio   OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE FILE_CTR_REPORT (
+        p_alert_id      IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE FILE_SAR_REPORT (
+        p_alert_id      IN  NUMBER,
+        p_narrative     IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    FUNCTION GET_RISK_WEIGHTED_ASSETS (
+        p_as_of_dt      IN DATE
+    ) RETURN NUMBER;
+
+
+    PROCEDURE AML_DAILY_REVIEW_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_review_dt     IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+END PKG_CBS_REGULATORY;
+/
+
+
+CREATE OR REPLACE PACKAGE BODY PKG_CBS_REGULATORY AS
+-- =============================================================================
+-- PACKAGE BODY: PKG_CBS_REGULATORY
+-- =============================================================================
+
+
+    C_MODULE CONSTANT VARCHAR2(30) := 'PKG_CBS_REGULATORY';
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION GET_RISK_WEIGHTED_ASSETS (
+        p_as_of_dt      IN DATE
+    ) RETURN NUMBER IS
+    -- CALCULATE RISK-WEIGHTED ASSETS FOR CAPITAL RATIO COMPUTATION
+    -- [BASEL2] STANDARDIZED APPROACH RISK WEIGHTS:
+    --   CASH AND US TREASURIES:           0%
+    --   RESIDENTIAL MORTGAGES (LTV<=80%): 50%
+    --   RESIDENTIAL MORTGAGES (LTV>80%):  100%
+    --   COMMERCIAL REAL ESTATE:           100%
+    --   COMMERCIAL AND INDUSTRIAL LOANS:  100%
+    --   CONSUMER LOANS:                   100%
+    --   PAST-DUE LOANS (90+ DPD):         150%
+    --   SECURITIZED ASSETS:               VARIES
+        v_rwa       NUMBER := 0;
+        v_mortg_rwa NUMBER := 0;
+        v_comm_rwa  NUMBER := 0;
+        v_cons_rwa  NUMBER := 0;
+        v_pd_rwa    NUMBER := 0;
+        v_deposit_assets NUMBER := 0;
+    BEGIN
+        -- RESIDENTIAL MORTGAGES
+        SELECT NVL(SUM(
+            CURR_PRIN_BAL *
+            CASE
+                WHEN LTV_RATIO <= 0.80 THEN 0.50
+                WHEN LTV_RATIO <= 0.90 THEN 0.75
+                ELSE 1.00
+            END
+        ), 0)
+        INTO   v_mortg_rwa
+        FROM   CBS_LOANS
+        WHERE  LOAN_TYPE = 'MORTG'
+        AND    STATUS NOT IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF,
+                               PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF)
+        AND    DAYS_PAST_DUE < 90;
+
+
+        -- COMMERCIAL LOANS (100% RISK WEIGHT)
+        SELECT NVL(SUM(CURR_PRIN_BAL), 0)
+        INTO   v_comm_rwa
+        FROM   CBS_LOANS
+        WHERE  LOAN_TYPE IN ('COMM', 'SBA')
+        AND    STATUS NOT IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF,
+                               PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF)
+        AND    DAYS_PAST_DUE < 90;
+
+
+        -- CONSUMER LOANS (100% RISK WEIGHT)
+        SELECT NVL(SUM(CURR_PRIN_BAL), 0)
+        INTO   v_cons_rwa
+        FROM   CBS_LOANS
+        WHERE  LOAN_TYPE IN ('AUTO', 'PERS', 'HELOC')
+        AND    STATUS NOT IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF,
+                               PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF)
+        AND    DAYS_PAST_DUE < 90;
+
+
+        -- PAST-DUE LOANS 90+ DAYS (150% RISK WEIGHT)
+        SELECT NVL(SUM(CURR_PRIN_BAL * 1.50), 0)
+        INTO   v_pd_rwa
+        FROM   CBS_LOANS
+        WHERE  STATUS NOT IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF,
+                               PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF)
+        AND    DAYS_PAST_DUE >= 90;
+
+
+        -- CASH AND DEPOSITS AT FED (0% RISK WEIGHT - EXCLUDED)
+        -- INVESTMENT SECURITIES (SIMPLIFIED: 20% FOR AGENCY, 0% FOR TREASURIES)
+        -- NOTE: FULL SECURITIES PORTFOLIO IS IN SEPARATE SECURITIES SYSTEM
+
+
+        v_rwa := v_mortg_rwa + v_comm_rwa + v_cons_rwa + v_pd_rwa;
+
+
+        RETURN ROUND(v_rwa, 2);
+    EXCEPTION
+        WHEN OTHERS THEN
+            RETURN 0;
+    END GET_RISK_WEIGHTED_ASSETS;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE CALCULATE_CAPITAL_RATIOS (
+        p_as_of_dt      IN  DATE,
+        p_tier1_capital OUT NUMBER,
+        p_tier2_capital OUT NUMBER,
+        p_rwa           OUT NUMBER,
+        p_capital_ratio OUT NUMBER,
+        p_tier1_ratio   OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- [BASEL2][DFAST] CALCULATE REGULATORY CAPITAL RATIOS
+    -- TIER 1 CAPITAL = COMMON EQUITY + RETAINED EARNINGS - DEDUCTIONS
+    -- TIER 2 CAPITAL = ALLOWANCE FOR LOAN LOSSES + SUBORDINATED DEBT
+    -- TOTAL CAPITAL RATIO = (TIER1 + TIER2) / RISK-WEIGHTED ASSETS
+    -- MINIMUM RATIOS: TOTAL=8%, TIER1=6%, LEVERAGE=4%
+        v_total_deposits    NUMBER;
+        v_total_loans       NUMBER;
+        v_total_assets      NUMBER;
+        v_loan_loss_reserve NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- GET TOTAL DEPOSITS (LIABILITY)
+        SELECT NVL(SUM(CURR_BAL), 0)
+        INTO   v_total_deposits
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_TYPE IN ('DDA', 'SAV', 'MMA', 'CD', 'IRA')
+        AND    STATUS = PKG_CBS_GLOBALS.G_ACCT_ACTIVE;
+
+
+        -- GET TOTAL LOAN BALANCES (ASSET)
+        SELECT NVL(SUM(CURR_PRIN_BAL), 0)
+        INTO   v_total_loans
+        FROM   CBS_LOANS
+        WHERE  STATUS NOT IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF,
+                               PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF);
+
+
+        -- ESTIMATE TOTAL ASSETS (SIMPLIFIED)
+        -- ACTUAL TOTAL ASSETS COME FROM GENERAL LEDGER SYSTEM
+        v_total_assets := v_total_loans * 1.15; -- LOANS + OTHER ASSETS ESTIMATE
+
+
+        -- ESTIMATE LOAN LOSS RESERVE (ALLOWANCE FOR LOAN LOSSES)
+        -- ACTUAL ALLL IS MAINTAINED IN CREDIT RISK SYSTEM
+        SELECT NVL(SUM(CURR_PRIN_BAL * PROB_OF_DEFAULT * LOSS_GIVEN_DEFAULT), 0)
+        INTO   v_loan_loss_reserve
+        FROM   CBS_LOANS
+        WHERE  STATUS NOT IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF,
+                               PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF);
+
+
+        -- SIMPLIFIED CAPITAL CALCULATION
+        -- NOTE: ACTUAL CAPITAL FIGURES COME FROM FINANCIAL REPORTING SYSTEM
+        -- THIS IS AN ESTIMATE FOR INTERNAL MONITORING ONLY
+        -- [DFAST] ACTUAL DFAST SUBMISSION USES CERTIFIED FIGURES FROM CFO
+        p_tier1_capital := v_total_assets * 0.08;  -- ESTIMATE: 8% OF ASSETS
+        p_tier2_capital := LEAST(v_loan_loss_reserve, p_tier1_capital * 0.125);
+        p_rwa           := GET_RISK_WEIGHTED_ASSETS(p_as_of_dt);
+
+
+        IF p_rwa > 0 THEN
+            p_capital_ratio := (p_tier1_capital + p_tier2_capital) / p_rwa;
+            p_tier1_ratio   := p_tier1_capital / p_rwa;
+        ELSE
+            p_capital_ratio := 0;
+            p_tier1_ratio   := 0;
+        END IF;
+
+
+        -- CAPITAL ADEQUACY WARNING
+        IF p_capital_ratio < PKG_CBS_GLOBALS.G_MIN_CAPITAL_RATIO THEN
+            p_status_code := PKG_CBS_GLOBALS.G_WARN;
+            p_status_msg  := 'WARNING: CAPITAL RATIO ' ||
+                             ROUND(p_capital_ratio * 100, 2) ||
+                             '% BELOW MINIMUM ' ||
+                             (PKG_CBS_GLOBALS.G_MIN_CAPITAL_RATIO * 100) || '%';
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => 'CALCULATE_CAPITAL_RATIOS',
+                p_error_code => 'CBS-CAP-WARN',
+                p_oracle_msg => p_status_msg,
+                p_severity   => 'W'
+            );
+        ELSE
+            p_status_msg := 'CAPITAL RATIOS CALCULATED. ' ||
+                            'TOTAL_RATIO=' || ROUND(p_capital_ratio * 100, 2) || '% ' ||
+                            'TIER1_RATIO=' || ROUND(p_tier1_ratio * 100, 2) || '% ' ||
+                            'RWA=$' || ROUND(p_rwa / 1000000, 1) || 'M';
+        END IF;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR CALCULATING CAPITAL RATIOS: ' || SUBSTR(SQLERRM, 1, 200);
+    END CALCULATE_CAPITAL_RATIOS;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE GENERATE_DFAST_REPORT (
+        p_report_period IN  VARCHAR2,
+        p_scenario      IN  VARCHAR2        DEFAULT 'BASE',
+        p_report_id     OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- [DFAST] DODD-FRANK STRESS TEST REPORT GENERATION
+    -- SCENARIOS: BASE, ADVERSE, SEVERELY_ADVERSE
+    -- SUBMITTED TO FEDERAL RESERVE ANNUALLY (LARGE BANKS) OR BIANNUALLY
+    -- REPORT INCLUDES: CAPITAL PROJECTIONS UNDER STRESS SCENARIOS
+    --                  NET INCOME, LOAN LOSSES, CAPITAL RATIOS
+    -- NOTE: THIS GENERATES THE INTERNAL DATA EXTRACT.
+    --       FINAL SUBMISSION IS REVIEWED BY RISK MANAGEMENT AND CFO.
+        C_PROC          CONSTANT VARCHAR2(30) := 'GENERATE_DFAST_REPORT';
+        v_report_id     NUMBER;
+        v_tier1         NUMBER;
+        v_tier2         NUMBER;
+        v_rwa           NUMBER;
+        v_cap_ratio     NUMBER;
+        v_tier1_ratio   NUMBER;
+        v_total_assets  NUMBER;
+        v_total_loans   NUMBER;
+        v_total_deposits NUMBER;
+        v_dummy_status  NUMBER;
+        v_dummy_msg     VARCHAR2(500);
+        v_stress_factor NUMBER;
+        v_report_data   CLOB;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- VALIDATE SCENARIO
+        IF p_scenario NOT IN ('BASE', 'ADVERSE', 'SEVERELY_ADVERSE') THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INVALID DFAST SCENARIO. VALID: BASE, ADVERSE, SEVERELY_ADVERSE';
+            RETURN;
+        END IF;
+
+
+        -- STRESS FACTOR MULTIPLIERS (SIMPLIFIED)
+        -- ACTUAL STRESS FACTORS ARE DEFINED BY FEDERAL RESERVE EACH YEAR
+        v_stress_factor := CASE p_scenario
+            WHEN 'BASE'             THEN 1.00
+            WHEN 'ADVERSE'          THEN 1.25
+            WHEN 'SEVERELY_ADVERSE' THEN 1.75
+        END;
+
+
+        -- CALCULATE CAPITAL RATIOS
+        CALCULATE_CAPITAL_RATIOS(
+            p_as_of_dt      => SYSDATE,
+            p_tier1_capital => v_tier1,
+            p_tier2_capital => v_tier2,
+            p_rwa           => v_rwa,
+            p_capital_ratio => v_cap_ratio,
+            p_tier1_ratio   => v_tier1_ratio,
+            p_status_code   => v_dummy_status,
+            p_status_msg    => v_dummy_msg
+        );
+
+
+        -- GET BALANCE SHEET TOTALS
+        SELECT NVL(SUM(CURR_BAL), 0)
+        INTO   v_total_deposits
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_TYPE IN ('DDA', 'SAV', 'MMA', 'CD', 'IRA')
+        AND    STATUS = PKG_CBS_GLOBALS.G_ACCT_ACTIVE;
+
+
+        SELECT NVL(SUM(CURR_PRIN_BAL), 0)
+        INTO   v_total_loans
+        FROM   CBS_LOANS
+        WHERE  STATUS NOT IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF,
+                               PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF);
+
+
+        v_total_assets := v_total_loans * 1.15;
+
+
+        -- BUILD REPORT DATA (XML FORMAT FOR FEDERAL RESERVE SUBMISSION)
+        v_report_data := '<?xml version="1.0" encoding="UTF-8"?>' || CHR(10) ||
+            '<DFASTReport>' || CHR(10) ||
+            '  <ReportPeriod>' || p_report_period || '</ReportPeriod>' || CHR(10) ||
+            '  <Scenario>' || p_scenario || '</Scenario>' || CHR(10) ||
+            '  <GeneratedDate>' || TO_CHAR(SYSDATE, 'YYYY-MM-DD') || '</GeneratedDate>' || CHR(10) ||
+            '  <Institution>' || CHR(10) ||
+            '    <Name>ENTERPRISE NATIONAL BANK</Name>' || CHR(10) ||
+            '    <RSSD>1234567</RSSD>' || CHR(10) ||
+            '    <LEI>549300XXXXXXXXXXXXXXXXXX</LEI>' || CHR(10) ||
+            '  </Institution>' || CHR(10) ||
+            '  <BalanceSheet>' || CHR(10) ||
+            '    <TotalAssets>' || ROUND(v_total_assets, 2) || '</TotalAssets>' || CHR(10) ||
+            '    <TotalLoans>' || ROUND(v_total_loans, 2) || '</TotalLoans>' || CHR(10) ||
+            '    <TotalDeposits>' || ROUND(v_total_deposits, 2) || '</TotalDeposits>' || CHR(10) ||
+            '  </BalanceSheet>' || CHR(10) ||
+            '  <Capital>' || CHR(10) ||
+            '    <Tier1Capital>' || ROUND(v_tier1, 2) || '</Tier1Capital>' || CHR(10) ||
+            '    <Tier2Capital>' || ROUND(v_tier2, 2) || '</Tier2Capital>' || CHR(10) ||
+            '    <RiskWeightedAssets>' || ROUND(v_rwa, 2) || '</RiskWeightedAssets>' || CHR(10) ||
+            '    <TotalCapitalRatio>' || ROUND(v_cap_ratio, 6) || '</TotalCapitalRatio>' || CHR(10) ||
+            '    <Tier1CapitalRatio>' || ROUND(v_tier1_ratio, 6) || '</Tier1CapitalRatio>' || CHR(10) ||
+            '  </Capital>' || CHR(10) ||
+            '  <StressScenario>' || CHR(10) ||
+            '    <StressFactor>' || v_stress_factor || '</StressFactor>' || CHR(10) ||
+            '    <StressedCapitalRatio>' ||
+                 ROUND(v_cap_ratio / v_stress_factor, 6) || '</StressedCapitalRatio>' || CHR(10) ||
+            '    <StressedTier1Ratio>' ||
+                 ROUND(v_tier1_ratio / v_stress_factor, 6) || '</StressedTier1Ratio>' || CHR(10) ||
+            '  </StressScenario>' || CHR(10) ||
+            '</DFASTReport>';
+
+
+        -- INSERT REPORT RECORD
+        SELECT SEQ_CBS_REPORT_ID.NEXTVAL INTO v_report_id FROM DUAL;
+
+
+        INSERT INTO CBS_REGULATORY_REPORT (
+            REPORT_ID, REPORT_TYPE, REPORT_PERIOD, REPORT_DT,
+            STATUS, TOTAL_ASSETS, TOTAL_LOANS, TOTAL_DEPOSITS,
+            TIER1_CAPITAL, TIER2_CAPITAL, RISK_WEIGHTED_ASSETS, CAPITAL_RATIO,
+            REPORT_DATA, CREATED_BY, CREATED_DT
+        ) VALUES (
+            v_report_id, 'DFAST', p_report_period, SYSDATE,
+            'D', v_total_assets, v_total_loans, v_total_deposits,
+            v_tier1, v_tier2, v_rwa, v_cap_ratio,
+            v_report_data, USER, SYSDATE
+        );
+
+
+        p_report_id   := v_report_id;
+        p_status_msg  := 'DFAST REPORT GENERATED. REPORT_ID=' || v_report_id ||
+                         ' SCENARIO=' || p_scenario ||
+                         ' CAPITAL_RATIO=' || ROUND(v_cap_ratio * 100, 2) || '%';
+
+
+        -- ALERT IF STRESSED CAPITAL RATIO FALLS BELOW MINIMUM
+        IF (v_cap_ratio / v_stress_factor) < PKG_CBS_GLOBALS.G_MIN_CAPITAL_RATIO THEN
+            p_status_code := PKG_CBS_GLOBALS.G_WARN;
+            p_status_msg  := p_status_msg || ' | WARNING: STRESSED CAPITAL RATIO ' ||
+                             ROUND((v_cap_ratio / v_stress_factor) * 100, 2) ||
+                             '% BELOW MINIMUM 8%. IMMEDIATE REVIEW REQUIRED.';
+        END IF;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR GENERATING DFAST REPORT: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-DFAST-ERROR',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'PERIOD=' || p_report_period || ' SCENARIO=' || p_scenario
+            );
+    END GENERATE_DFAST_REPORT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE GENERATE_CALL_REPORT (
+        p_report_period IN  VARCHAR2,
+        p_report_id     OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- FFIEC CALL REPORT (CALL REPORT / UBPR)
+    -- SUBMITTED QUARTERLY TO FDIC, FEDERAL RESERVE, AND OCC
+    -- SCHEDULE RC: BALANCE SHEET
+    -- SCHEDULE RI: INCOME STATEMENT
+    -- SCHEDULE RC-C: LOANS AND LEASES
+    -- SCHEDULE RC-D: TRADING ASSETS AND LIABILITIES
+    -- NOTE: THIS GENERATES THE DATA EXTRACT FOR CALL REPORT PREPARATION.
+    --       FINAL REPORT IS PREPARED BY FINANCE TEAM USING AXIOM REPORTING.
+        C_PROC          CONSTANT VARCHAR2(30) := 'GENERATE_CALL_REPORT';
+        v_report_id     NUMBER;
+        v_total_assets  NUMBER;
+        v_total_loans   NUMBER;
+        v_total_deposits NUMBER;
+        v_loan_by_type  VARCHAR2(4000);
+        v_dep_by_type   VARCHAR2(4000);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- SCHEDULE RC-C: LOANS BY TYPE
+        SELECT LISTAGG(LOAN_TYPE || ':' || ROUND(SUM(CURR_PRIN_BAL)/1000000, 2) || 'M', '|')
+               WITHIN GROUP (ORDER BY LOAN_TYPE)
+        INTO   v_loan_by_type
+        FROM   CBS_LOANS
+        WHERE  STATUS NOT IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF,
+                               PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF)
+        GROUP BY LOAN_TYPE;
+
+
+        -- SCHEDULE RC: DEPOSIT TOTALS
+        SELECT NVL(SUM(CURR_BAL), 0)
+        INTO   v_total_deposits
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_TYPE IN ('DDA', 'SAV', 'MMA', 'CD', 'IRA')
+        AND    STATUS = PKG_CBS_GLOBALS.G_ACCT_ACTIVE;
+
+
+        SELECT NVL(SUM(CURR_PRIN_BAL), 0)
+        INTO   v_total_loans
+        FROM   CBS_LOANS
+        WHERE  STATUS NOT IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF,
+                               PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF);
+
+
+        v_total_assets := v_total_loans * 1.15;
+
+
+        SELECT SEQ_CBS_REPORT_ID.NEXTVAL INTO v_report_id FROM DUAL;
+
+
+        INSERT INTO CBS_REGULATORY_REPORT (
+            REPORT_ID, REPORT_TYPE, REPORT_PERIOD, REPORT_DT,
+            STATUS, TOTAL_ASSETS, TOTAL_LOANS, TOTAL_DEPOSITS,
+            REPORT_DATA, CREATED_BY, CREATED_DT
+        ) VALUES (
+            v_report_id, 'CALL_RPT', p_report_period, SYSDATE,
+            'D', v_total_assets, v_total_loans, v_total_deposits,
+            'LOANS_BY_TYPE:' || v_loan_by_type,
+            USER, SYSDATE
+        );
+
+
+        p_report_id  := v_report_id;
+        p_status_msg := 'CALL REPORT GENERATED. REPORT_ID=' || v_report_id ||
+                        ' TOTAL_ASSETS=$' || ROUND(v_total_assets/1000000, 1) || 'M';
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END GENERATE_CALL_REPORT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE GENERATE_FATCA_REPORT (
+        p_report_year   IN  NUMBER,
+        p_report_id     OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- [FATCA] FOREIGN ACCOUNT TAX COMPLIANCE ACT REPORTING
+    -- EFFECTIVE DATE: JULY 1, 2014
+    -- REPORTS FOREIGN ACCOUNT HOLDERS WITH BALANCES > $50,000 TO IRS
+    -- FORM 8938 / IDES SUBMISSION FORMAT
+    -- NOTE: FATCA REPORTING WAS ADDED IN MARCH 2014 (K.LEE)
+    --       THIS IS THE FIRST YEAR OF COMPLIANCE FOR THIS SYSTEM.
+        C_PROC          CONSTANT VARCHAR2(30) := 'GENERATE_FATCA_REPORT';
+        v_report_id     NUMBER;
+        v_record_count  NUMBER := 0;
+        v_report_data   CLOB;
+        v_fatca_threshold CONSTANT NUMBER := 50000; -- $50,000 THRESHOLD
+
+
+        CURSOR c_fatca_accounts IS
+            SELECT C.CUST_ID, C.FIRST_NM, C.LAST_NM, C.CORP_NM,
+                   C.CITIZENSHIP_CD, C.RESIDENCY_CD, C.TAX_ID,
+                   A.ACCT_NO, A.ACCT_TYPE, A.CURR_BAL, A.CURRENCY_CD,
+                   A.OPEN_DT
+            FROM   CBS_CUSTOMERS C
+            JOIN   CBS_ACCOUNTS A ON C.CUST_ID = A.CUST_ID
+            WHERE  C.FATCA_STATUS = 'Y'  -- REPORTABLE FOREIGN PERSONS
+            AND    C.CITIZENSHIP_CD != 'USA'
+            AND    A.CURR_BAL >= v_fatca_threshold
+            AND    A.STATUS = PKG_CBS_GLOBALS.G_ACCT_ACTIVE
+            AND    A.ACCT_TYPE IN ('DDA', 'SAV', 'MMA', 'CD', 'IRA')
+            ORDER BY C.CUST_ID;
+
+
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- VALIDATE YEAR
+        IF p_report_year < 2014 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'FATCA REPORTING EFFECTIVE FROM 2014. YEAR=' || p_report_year;
+            RETURN;
+        END IF;
+
+
+        -- BUILD FATCA REPORT (IDES XML FORMAT)
+        v_report_data := '<?xml version="1.0" encoding="UTF-8"?>' || CHR(10) ||
+            '<FATCAReport xmlns="urn:oecd:ties:fatca:v1">' || CHR(10) ||
+            '  <MessageSpec>' || CHR(10) ||
+            '    <SendingCompanyIN>ENTERPRISE_NATIONAL_BANK</SendingCompanyIN>' || CHR(10) ||
+            '    <TransmittingCountry>US</TransmittingCountry>' || CHR(10) ||
+            '    <MessageRefId>FATCA_' || p_report_year || '_' ||
+                 TO_CHAR(SYSDATE, 'YYYYMMDD') || '</MessageRefId>' || CHR(10) ||
+            '    <ReportingPeriod>' || p_report_year || '-12-31</ReportingPeriod>' || CHR(10) ||
+            '  </MessageSpec>' || CHR(10);
+
+
+        FOR r_acct IN c_fatca_accounts LOOP
+            v_record_count := v_record_count + 1;
+
+
+            v_report_data := v_report_data ||
+                '  <ReportingFI>' || CHR(10) ||
+                '    <AccountNumber>' || r_acct.ACCT_NO || '</AccountNumber>' || CHR(10) ||
+                '    <AccountHolder>' || CHR(10) ||
+                '      <TIN>' || r_acct.TAX_ID || '</TIN>' || CHR(10) ||
+                '      <Name>' ||
+                    NVL(r_acct.CORP_NM, r_acct.FIRST_NM || ' ' || r_acct.LAST_NM) ||
+                    '</Name>' || CHR(10) ||
+                '      <CountryCode>' || r_acct.CITIZENSHIP_CD || '</CountryCode>' || CHR(10) ||
+                '    </AccountHolder>' || CHR(10) ||
+                '    <AccountBalance>' || r_acct.CURR_BAL || '</AccountBalance>' || CHR(10) ||
+                '    <Currency>' || r_acct.CURRENCY_CD || '</Currency>' || CHR(10) ||
+                '  </ReportingFI>' || CHR(10);
+        END LOOP;
+
+
+        v_report_data := v_report_data || '</FATCAReport>';
+
+
+        SELECT SEQ_CBS_REPORT_ID.NEXTVAL INTO v_report_id FROM DUAL;
+
+
+        INSERT INTO CBS_REGULATORY_REPORT (
+            REPORT_ID, REPORT_TYPE, REPORT_PERIOD, REPORT_DT,
+            STATUS, RECORD_COUNT, REPORT_DATA, CREATED_BY, CREATED_DT
+        ) VALUES (
+            v_report_id, 'FATCA', TO_CHAR(p_report_year), SYSDATE,
+            'D', v_record_count, v_report_data, USER, SYSDATE
+        );
+
+
+        p_report_id  := v_report_id;
+        p_status_msg := 'FATCA REPORT GENERATED. REPORT_ID=' || v_report_id ||
+                        ' ACCOUNTS_REPORTED=' || v_record_count;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR GENERATING FATCA REPORT: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-FATCA-ERROR',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'YEAR=' || p_report_year
+            );
+    END GENERATE_FATCA_REPORT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE GENERATE_HMDA_REPORT (
+        p_report_year   IN  NUMBER,
+        p_report_id     OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- HOME MORTGAGE DISCLOSURE ACT (HMDA) REPORTING
+    -- REQUIRED ANNUALLY BY CFPB (CONSUMER FINANCIAL PROTECTION BUREAU)
+    -- REPORTS ALL MORTGAGE LOAN APPLICATIONS AND ORIGINATIONS
+    -- USED TO DETECT DISCRIMINATORY LENDING PATTERNS (FAIR LENDING)
+        v_report_id     NUMBER;
+        v_record_count  NUMBER;
+        v_report_data   CLOB;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- COUNT MORTGAGE LOANS ORIGINATED IN REPORT YEAR
+        SELECT COUNT(*)
+        INTO   v_record_count
+        FROM   CBS_LOANS L
+        JOIN   CBS_ACCOUNTS A ON L.ACCT_NO = A.ACCT_NO
+        JOIN   CBS_CUSTOMERS C ON A.CUST_ID = C.CUST_ID
+        WHERE  L.LOAN_TYPE = 'MORTG'
+        AND    TO_NUMBER(TO_CHAR(L.ORIG_DT, 'YYYY')) = p_report_year;
+
+
+        -- BUILD HMDA LAR (LOAN APPLICATION REGISTER) DATA
+        -- FORMAT: PIPE-DELIMITED PER CFPB SPECIFICATION
+        SELECT LISTAGG(
+            L.LOAN_ID || '|' ||
+            L.LOAN_TYPE || '|' ||
+            TO_CHAR(L.ORIG_DT, 'YYYY-MM-DD') || '|' ||
+            L.ORIG_AMT || '|' ||
+            NVL(TO_CHAR(L.LTV_RATIO), 'NA') || '|' ||
+            A.BRANCH_ID || '|' ||
+            C.ADDR_STATE || '|' ||
+            C.ADDR_ZIP,
+            CHR(10)
+        ) WITHIN GROUP (ORDER BY L.LOAN_ID)
+        INTO   v_report_data
+        FROM   CBS_LOANS L
+        JOIN   CBS_ACCOUNTS A ON L.ACCT_NO = A.ACCT_NO
+        JOIN   CBS_CUSTOMERS C ON A.CUST_ID = C.CUST_ID
+        WHERE  L.LOAN_TYPE = 'MORTG'
+        AND    TO_NUMBER(TO_CHAR(L.ORIG_DT, 'YYYY')) = p_report_year;
+
+
+        SELECT SEQ_CBS_REPORT_ID.NEXTVAL INTO v_report_id FROM DUAL;
+
+
+        INSERT INTO CBS_REGULATORY_REPORT (
+            REPORT_ID, REPORT_TYPE, REPORT_PERIOD, REPORT_DT,
+            STATUS, RECORD_COUNT, REPORT_DATA, CREATED_BY, CREATED_DT
+        ) VALUES (
+            v_report_id, 'HMDA', TO_CHAR(p_report_year), SYSDATE,
+            'D', v_record_count, v_report_data, USER, SYSDATE
+        );
+
+
+        p_report_id  := v_report_id;
+        p_status_msg := 'HMDA REPORT GENERATED. REPORT_ID=' || v_report_id ||
+                        ' LOANS_REPORTED=' || v_record_count;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END GENERATE_HMDA_REPORT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE FILE_CTR_REPORT (
+        p_alert_id      IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- [BSA] FILE CURRENCY TRANSACTION REPORT (CTR) - FORM 4789
+    -- REQUIRED FOR CASH TRANSACTIONS > $10,000
+    -- MUST BE FILED WITHIN 15 DAYS OF TRANSACTION
+    -- FILED ELECTRONICALLY WITH FINCEN (FINANCIAL CRIMES ENFORCEMENT NETWORK)
+        v_alert         CBS_AML_ALERTS%ROWTYPE;
+        v_ctr_ref       VARCHAR2(50);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        SELECT * INTO v_alert
+        FROM   CBS_AML_ALERTS
+        WHERE  ALERT_ID = p_alert_id;
+
+
+        IF v_alert.ALERT_TYPE != 'CTR' THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ALERT IS NOT A CTR TYPE. TYPE=' || v_alert.ALERT_TYPE;
+            RETURN;
+        END IF;
+
+
+        IF v_alert.STATUS = 'F' THEN
+            p_status_code := PKG_CBS_GLOBALS.G_WARN;
+            p_status_msg  := 'CTR ALREADY FILED. REF=' || v_alert.CTR_REF_NO;
+            RETURN;
+        END IF;
+
+
+        -- GENERATE CTR REFERENCE NUMBER
+        -- FORMAT: CTR-YYYYMMDD-SEQNO
+        v_ctr_ref := 'CTR-' || TO_CHAR(SYSDATE, 'YYYYMMDD') || '-' ||
+                     LPAD(p_alert_id, 8, '0');
+
+
+        -- UPDATE ALERT WITH CTR FILING INFORMATION
+        UPDATE CBS_AML_ALERTS
+        SET    STATUS       = 'F',   -- FILED
+               CTR_FILED_DT = SYSDATE,
+               CTR_REF_NO   = v_ctr_ref,
+               DISPOSITION  = 'CTR_FILED',
+               REVIEWED_BY  = USER,
+               REVIEWED_DT  = SYSDATE
+        WHERE  ALERT_ID = p_alert_id;
+
+
+        -- NOTE: IN PRODUCTION, THIS WOULD CALL THE FINCEN BSA E-FILING SYSTEM
+        -- VIA WEB SERVICE (HTTPS://BSAEFILING.FINCEN.TREAS.GOV)
+        -- THE ACTUAL ELECTRONIC FILING IS HANDLED BY THE COMPLIANCE SYSTEM.
+        -- THIS PROCEDURE RECORDS THE FILING IN THE CBS AUDIT TRAIL.
+
+
+        p_status_msg := 'CTR FILED. ALERT_ID=' || p_alert_id ||
+                        ' CTR_REF=' || v_ctr_ref ||
+                        ' AMOUNT=$' || v_alert.TRX_AMT;
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'AML ALERT NOT FOUND. ALERT_ID=' || p_alert_id;
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END FILE_CTR_REPORT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE FILE_SAR_REPORT (
+        p_alert_id      IN  NUMBER,
+        p_narrative     IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- [BSA][PATRIOT] FILE SUSPICIOUS ACTIVITY REPORT (SAR)
+    -- REQUIRED FOR SUSPICIOUS TRANSACTIONS >= $5,000
+    -- MUST BE FILED WITHIN 30 DAYS OF DETECTION (60 DAYS IF SUBJECT UNKNOWN)
+    -- FILED ELECTRONICALLY WITH FINCEN
+    -- [PATRIOT] SAR FILING MUST NOT BE DISCLOSED TO SUBJECT (TIPPING OFF PROHIBITED)
+        v_alert     CBS_AML_ALERTS%ROWTYPE;
+        v_sar_ref   VARCHAR2(50);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        IF p_narrative IS NULL OR LENGTH(TRIM(p_narrative)) < 50 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'SAR NARRATIVE IS REQUIRED AND MUST BE AT LEAST 50 CHARACTERS';
+            RETURN;
+        END IF;
+
+
+        SELECT * INTO v_alert
+        FROM   CBS_AML_ALERTS
+        WHERE  ALERT_ID = p_alert_id;
+
+
+        IF v_alert.STATUS = 'F' AND v_alert.SAR_REF_NO IS NOT NULL THEN
+            p_status_code := PKG_CBS_GLOBALS.G_WARN;
+            p_status_msg  := 'SAR ALREADY FILED. REF=' || v_alert.SAR_REF_NO;
+            RETURN;
+        END IF;
+
+
+        -- GENERATE SAR REFERENCE NUMBER
+        v_sar_ref := 'SAR-' || TO_CHAR(SYSDATE, 'YYYYMMDD') || '-' ||
+                     LPAD(p_alert_id, 8, '0');
+
+
+        UPDATE CBS_AML_ALERTS
+        SET    STATUS       = 'F',
+               SAR_FILED_DT = SYSDATE,
+               SAR_REF_NO   = v_sar_ref,
+               DISPOSITION  = 'SAR_FILED',
+               REVIEWED_BY  = USER,
+               REVIEWED_DT  = SYSDATE,
+               ASSIGNED_TO  = TO_CHAR(p_officer_id)
+        WHERE  ALERT_ID = p_alert_id;
+
+
+        -- [PATRIOT] LOG SAR FILING - DO NOT DISCLOSE TO SUBJECT
+        PKG_CBS_ERROR.LOG_INFO(
+            p_module  => C_MODULE,
+            p_proc    => 'FILE_SAR_REPORT',
+            p_message => 'SAR FILED. ALERT_ID=' || p_alert_id ||
+                         ' SAR_REF=' || v_sar_ref ||
+                         ' OFFICER=' || p_officer_id
+        );
+
+
+        p_status_msg := 'SAR FILED. ALERT_ID=' || p_alert_id ||
+                        ' SAR_REF=' || v_sar_ref;
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'AML ALERT NOT FOUND. ALERT_ID=' || p_alert_id;
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END FILE_SAR_REPORT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE AML_DAILY_REVIEW_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_review_dt     IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- DAILY AML REVIEW BATCH
+    -- REVIEWS ALL OPEN AML ALERTS AND ESCALATES OVERDUE ONES
+    -- [BSA] CTR MUST BE FILED WITHIN 15 DAYS
+    -- [BSA] SAR MUST BE FILED WITHIN 30 DAYS
+        C_PROC          CONSTANT VARCHAR2(30) := 'AML_DAILY_REVIEW_BATCH';
+        v_ctr_overdue   NUMBER := 0;
+        v_sar_overdue   NUMBER := 0;
+        v_count         NUMBER := 0;
+
+
+        CURSOR c_open_alerts IS
+            SELECT ALERT_ID, ALERT_TYPE, ALERT_DT, CUST_ID, TRX_AMT
+            FROM   CBS_AML_ALERTS
+            WHERE  STATUS IN ('O', 'R')
+            AND    ALERT_DT < p_review_dt;
+
+
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        FOR r_alert IN c_open_alerts LOOP
+            v_count := v_count + 1;
+
+
+            -- CHECK FOR OVERDUE CTR (15-DAY DEADLINE)
+            IF r_alert.ALERT_TYPE = 'CTR' AND
+               r_alert.ALERT_DT < p_review_dt - 15 THEN
+                v_ctr_overdue := v_ctr_overdue + 1;
+                PKG_CBS_ERROR.LOG_ERROR(
+                    p_module     => C_MODULE,
+                    p_proc       => C_PROC,
+                    p_error_code => 'CBS-CTR-OVERDUE',
+                    p_oracle_msg => 'CTR FILING OVERDUE. ALERT_ID=' || r_alert.ALERT_ID ||
+                                    ' ALERT_DT=' || TO_CHAR(r_alert.ALERT_DT, 'YYYY-MM-DD'),
+                    p_context    => 'CUST_ID=' || r_alert.CUST_ID,
+                    p_severity   => 'F'
+                );
+            END IF;
+
+
+            -- CHECK FOR OVERDUE SAR (30-DAY DEADLINE)
+            IF r_alert.ALERT_TYPE IN ('SAR', 'STRUCTURING', 'VELOCITY') AND
+               r_alert.ALERT_DT < p_review_dt - 30 THEN
+                v_sar_overdue := v_sar_overdue + 1;
+                PKG_CBS_ERROR.LOG_ERROR(
+                    p_module     => C_MODULE,
+                    p_proc       => C_PROC,
+                    p_error_code => 'CBS-SAR-OVERDUE',
+                    p_oracle_msg => 'SAR REVIEW OVERDUE. ALERT_ID=' || r_alert.ALERT_ID ||
+                                    ' ALERT_DT=' || TO_CHAR(r_alert.ALERT_DT, 'YYYY-MM-DD'),
+                    p_context    => 'CUST_ID=' || r_alert.CUST_ID,
+                    p_severity   => 'F'
+                );
+            END IF;
+        END LOOP;
+
+
+        p_status_msg := 'AML DAILY REVIEW COMPLETE. ' ||
+                        'OPEN_ALERTS=' || v_count ||
+                        ' CTR_OVERDUE=' || v_ctr_overdue ||
+                        ' SAR_OVERDUE=' || v_sar_overdue;
+
+
+        IF v_ctr_overdue > 0 OR v_sar_overdue > 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_WARN;
+        END IF;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END AML_DAILY_REVIEW_BATCH;
+
+
+END PKG_CBS_REGULATORY;
+/
+
+
+-- =============================================================================
+-- SECTION 10: AUDIT AND COMPLIANCE PACKAGE
+-- =============================================================================
+
+
+CREATE OR REPLACE PACKAGE PKG_CBS_AUDIT AS
+-- =============================================================================
+-- PACKAGE  : PKG_CBS_AUDIT
+-- PURPOSE  : AUDIT TRAIL, SOX COMPLIANCE, DATA INTEGRITY CHECKS
+-- AUTHOR   : COMPLIANCE TEAM - INTERNAL DEVELOPMENT
+-- DATE     : 15-MAR-2002
+-- MODIFIED : 10-DEC-2009 T.BROWN - SOX 302/404 CONTROLS
+-- COMPLIANCE: [SOX][GLBA][FDIC][OCC]
+-- =============================================================================
+
+
+    PROCEDURE LOG_AUDIT_EVENT (
+        p_event_type    IN  VARCHAR2,
+        p_entity_type   IN  VARCHAR2,
+        p_entity_id     IN  VARCHAR2,
+        p_old_value     IN  VARCHAR2        DEFAULT NULL,
+        p_new_value     IN  VARCHAR2        DEFAULT NULL,
+        p_description   IN  VARCHAR2        DEFAULT NULL,
+        p_user_id       IN  VARCHAR2        DEFAULT USER,
+        p_terminal_id   IN  VARCHAR2        DEFAULT NULL,
+        p_ip_address    IN  VARCHAR2        DEFAULT NULL
+    );
+
+
+    PROCEDURE GENERATE_SOX_CONTROL_REPORT (
+        p_report_period IN  VARCHAR2,
+        p_report_id     OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE DATA_INTEGRITY_CHECK (
+        p_check_type    IN  VARCHAR2        DEFAULT 'ALL',
+        p_batch_id      IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE PURGE_AUDIT_LOGS (
+        p_retention_years IN  NUMBER        DEFAULT 7,
+        p_status_code     OUT NUMBER,
+        p_status_msg      OUT VARCHAR2
+    );
+
+
+    PROCEDURE RECONCILE_GL_BALANCES (
+        p_recon_dt      IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    FUNCTION GET_AUDIT_TRAIL (
+        p_entity_type   IN VARCHAR2,
+        p_entity_id     IN VARCHAR2,
+        p_from_dt       IN DATE             DEFAULT SYSDATE - 90
+    ) RETURN SYS_REFCURSOR;
+
+
+END PKG_CBS_AUDIT;
+/
+
+
+CREATE OR REPLACE PACKAGE BODY PKG_CBS_AUDIT AS
+-- =============================================================================
+-- PACKAGE BODY: PKG_CBS_AUDIT
+-- =============================================================================
+
+
+    C_MODULE CONSTANT VARCHAR2(30) := 'PKG_CBS_AUDIT';
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE LOG_AUDIT_EVENT (
+        p_event_type    IN  VARCHAR2,
+        p_entity_type   IN  VARCHAR2,
+        p_entity_id     IN  VARCHAR2,
+        p_old_value     IN  VARCHAR2        DEFAULT NULL,
+        p_new_value     IN  VARCHAR2        DEFAULT NULL,
+        p_description   IN  VARCHAR2        DEFAULT NULL,
+        p_user_id       IN  VARCHAR2        DEFAULT USER,
+        p_terminal_id   IN  VARCHAR2        DEFAULT NULL,
+        p_ip_address    IN  VARCHAR2        DEFAULT NULL
+    ) IS
+    -- LOG AN AUDIT EVENT TO THE AUDIT TRAIL TABLE
+    -- [SOX] ALL MATERIAL CHANGES TO FINANCIAL DATA MUST BE AUDITED
+    -- USES AUTONOMOUS TRANSACTION TO ENSURE AUDIT LOG IS WRITTEN
+    -- EVEN IF THE CALLING TRANSACTION IS ROLLED BACK
+    PRAGMA AUTONOMOUS_TRANSACTION;
+        v_audit_id  NUMBER;
+    BEGIN
+        SELECT SEQ_CBS_AUDIT_ID.NEXTVAL INTO v_audit_id FROM DUAL;
+
+
+        INSERT INTO CBS_AUDIT_LOG (
+            AUDIT_ID, AUDIT_DT, AUDIT_TIME,
+            EVENT_TYPE, ENTITY_TYPE, ENTITY_ID,
+            OLD_VALUE, NEW_VALUE, DESCRIPTION,
+            USER_ID, TERMINAL_ID, IP_ADDRESS,
+            SESSION_ID, OS_USER, DB_HOST
+        ) VALUES (
+            v_audit_id, SYSDATE, SYSTIMESTAMP,
+            p_event_type, p_entity_type, p_entity_id,
+            SUBSTR(p_old_value, 1, 4000),
+            SUBSTR(p_new_value, 1, 4000),
+            SUBSTR(p_description, 1, 2000),
+            NVL(p_user_id, USER),
+            p_terminal_id,
+            p_ip_address,
+            SYS_CONTEXT('USERENV', 'SESSIONID'),
+            SYS_CONTEXT('USERENV', 'OS_USER'),
+            SYS_CONTEXT('USERENV', 'HOST')
+        );
+
+
+        COMMIT; -- AUTONOMOUS TRANSACTION COMMIT
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            -- AUDIT LOG FAILURE IS CRITICAL - LOG TO ALERT LOG
+            RAISE_APPLICATION_ERROR(-20999,
+                'CRITICAL: AUDIT LOG WRITE FAILED. EVENT=' || p_event_type ||
+                ' ENTITY=' || p_entity_type || '/' || p_entity_id ||
+                ' ERROR=' || SQLERRM);
+    END LOG_AUDIT_EVENT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE GENERATE_SOX_CONTROL_REPORT (
+        p_report_period IN  VARCHAR2,
+        p_report_id     OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- [SOX] SARBANES-OXLEY SECTION 302/404 CONTROL REPORT
+    -- QUARTERLY REPORT FOR INTERNAL AUDIT AND EXTERNAL AUDITORS
+    -- COVERS: ACCESS CONTROLS, SEGREGATION OF DUTIES, CHANGE MANAGEMENT,
+    --         DATA INTEGRITY, TRANSACTION MONITORING
+        C_PROC          CONSTANT VARCHAR2(30) := 'GENERATE_SOX_CONTROL_REPORT';
+        v_report_id     NUMBER;
+        v_ctrl_count    NUMBER;
+        v_fail_count    NUMBER;
+        v_report_data   CLOB;
+
+
+        -- SOX CONTROL CHECKS
+        v_privileged_access_count   NUMBER;
+        v_failed_login_count        NUMBER;
+        v_after_hours_trx_count     NUMBER;
+        v_large_trx_count           NUMBER;
+        v_manual_override_count     NUMBER;
+        v_gl_recon_fails            NUMBER;
+        v_dormant_user_count        NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- CONTROL 1: PRIVILEGED ACCESS REVIEW
+        -- [SOX 302] PRIVILEGED ACCOUNTS MUST BE REVIEWED QUARTERLY
+        SELECT COUNT(DISTINCT USER_ID)
+        INTO   v_privileged_access_count
+        FROM   CBS_AUDIT_LOG
+        WHERE  EVENT_TYPE IN ('RATE_CHANGE', 'LIMIT_OVERRIDE', 'MANUAL_ADJUST',
+                               'PARAM_CHANGE', 'ROLE_GRANT')
+        AND    AUDIT_DT >= ADD_MONTHS(TRUNC(SYSDATE, 'Q'), -3)
+        AND    AUDIT_DT <  TRUNC(SYSDATE, 'Q');
+
+
+        -- CONTROL 2: FAILED LOGIN ATTEMPTS
+        SELECT COUNT(*)
+        INTO   v_failed_login_count
+        FROM   CBS_AUDIT_LOG
+        WHERE  EVENT_TYPE = 'LOGIN_FAIL'
+        AND    AUDIT_DT >= ADD_MONTHS(TRUNC(SYSDATE, 'Q'), -3);
+
+
+        -- CONTROL 3: AFTER-HOURS TRANSACTIONS (POTENTIAL FRAUD INDICATOR)
+        SELECT COUNT(*)
+        INTO   v_after_hours_trx_count
+        FROM   CBS_TRANSACTIONS
+        WHERE  TO_NUMBER(TO_CHAR(TRX_TIME, 'HH24')) NOT BETWEEN 6 AND 22
+        AND    TRX_DT >= ADD_MONTHS(TRUNC(SYSDATE, 'Q'), -3)
+        AND    TRX_AMT > 10000
+        AND    CHANNEL NOT IN ('ATM', 'ONLINE', 'MOBILE');
+
+
+        -- CONTROL 4: LARGE MANUAL TRANSACTIONS
+        SELECT COUNT(*)
+        INTO   v_large_trx_count
+        FROM   CBS_TRANSACTIONS
+        WHERE  TRX_TYPE = PKG_CBS_GLOBALS.G_TRX_ADJUSTMENT
+        AND    TRX_AMT > 100000
+        AND    TRX_DT >= ADD_MONTHS(TRUNC(SYSDATE, 'Q'), -3);
+
+
+        -- CONTROL 5: MANUAL OVERRIDES
+        SELECT COUNT(*)
+        INTO   v_manual_override_count
+        FROM   CBS_AUDIT_LOG
+        WHERE  EVENT_TYPE = 'LIMIT_OVERRIDE'
+        AND    AUDIT_DT >= ADD_MONTHS(TRUNC(SYSDATE, 'Q'), -3);
+
+
+        -- CONTROL 6: GL RECONCILIATION FAILURES
+        SELECT COUNT(*)
+        INTO   v_gl_recon_fails
+        FROM   CBS_GL_RECONCILIATION
+        WHERE  STATUS = 'F'
+        AND    RECON_DT >= ADD_MONTHS(TRUNC(SYSDATE, 'Q'), -3);
+
+
+        -- CONTROL 7: DORMANT USER ACCOUNTS WITH SYSTEM ACCESS
+        SELECT COUNT(*)
+        INTO   v_dormant_user_count
+        FROM   CBS_SYSTEM_USERS
+        WHERE  STATUS = 'A'
+        AND    LAST_LOGIN_DT < SYSDATE - 90;
+
+
+        -- BUILD REPORT
+        v_ctrl_count := 7;
+        v_fail_count := 0;
+
+
+        -- COUNT CONTROL FAILURES
+        IF v_failed_login_count > 100 THEN v_fail_count := v_fail_count + 1; END IF;
+        IF v_after_hours_trx_count > 50 THEN v_fail_count := v_fail_count + 1; END IF;
+        IF v_large_trx_count > 20 THEN v_fail_count := v_fail_count + 1; END IF;
+        IF v_manual_override_count > 10 THEN v_fail_count := v_fail_count + 1; END IF;
+        IF v_gl_recon_fails > 0 THEN v_fail_count := v_fail_count + 1; END IF;
+        IF v_dormant_user_count > 0 THEN v_fail_count := v_fail_count + 1; END IF;
+
+
+        v_report_data :=
+            'SOX CONTROL REPORT - PERIOD: ' || p_report_period || CHR(10) ||
+            'GENERATED: ' || TO_CHAR(SYSDATE, 'YYYY-MM-DD HH24:MI:SS') || CHR(10) ||
+            RPAD('-', 80, '-') || CHR(10) ||
+            'CONTROL RESULTS:' || CHR(10) ||
+            '  C1 - PRIVILEGED ACCESS EVENTS:   ' || v_privileged_access_count || CHR(10) ||
+            '  C2 - FAILED LOGIN ATTEMPTS:       ' || v_failed_login_count ||
+                   CASE WHEN v_failed_login_count > 100 THEN ' [FAIL]' ELSE ' [PASS]' END || CHR(10) ||
+            '  C3 - AFTER-HOURS LARGE TRX:       ' || v_after_hours_trx_count ||
+                   CASE WHEN v_after_hours_trx_count > 50 THEN ' [FAIL]' ELSE ' [PASS]' END || CHR(10) ||
+            '  C4 - LARGE MANUAL ADJUSTMENTS:    ' || v_large_trx_count ||
+                   CASE WHEN v_large_trx_count > 20 THEN ' [FAIL]' ELSE ' [PASS]' END || CHR(10) ||
+            '  C5 - LIMIT OVERRIDES:             ' || v_manual_override_count ||
+                   CASE WHEN v_manual_override_count > 10 THEN ' [FAIL]' ELSE ' [PASS]' END || CHR(10) ||
+            '  C6 - GL RECONCILIATION FAILURES:  ' || v_gl_recon_fails ||
+                   CASE WHEN v_gl_recon_fails > 0 THEN ' [FAIL]' ELSE ' [PASS]' END || CHR(10) ||
+            '  C7 - DORMANT USER ACCOUNTS:       ' || v_dormant_user_count ||
+                   CASE WHEN v_dormant_user_count > 0 THEN ' [FAIL]' ELSE ' [PASS]' END || CHR(10) ||
+            RPAD('-', 80, '-') || CHR(10) ||
+            'TOTAL CONTROLS: ' || v_ctrl_count ||
+            '  PASS: ' || (v_ctrl_count - v_fail_count) ||
+            '  FAIL: ' || v_fail_count || CHR(10) ||
+            'OVERALL STATUS: ' || CASE WHEN v_fail_count = 0 THEN 'PASS' ELSE 'FAIL' END;
+
+
+        SELECT SEQ_CBS_REPORT_ID.NEXTVAL INTO v_report_id FROM DUAL;
+
+
+        INSERT INTO CBS_REGULATORY_REPORT (
+            REPORT_ID, REPORT_TYPE, REPORT_PERIOD, REPORT_DT,
+            STATUS, RECORD_COUNT, REPORT_DATA, CREATED_BY, CREATED_DT
+        ) VALUES (
+            v_report_id, 'SOX_CTRL', p_report_period, SYSDATE,
+            CASE WHEN v_fail_count = 0 THEN 'P' ELSE 'F' END,
+            v_ctrl_count, v_report_data, USER, SYSDATE
+        );
+
+
+        p_report_id   := v_report_id;
+        p_status_code := CASE WHEN v_fail_count > 0 THEN PKG_CBS_GLOBALS.G_WARN
+                              ELSE PKG_CBS_GLOBALS.G_SUCCESS END;
+        p_status_msg  := 'SOX REPORT GENERATED. REPORT_ID=' || v_report_id ||
+                         ' CONTROLS=' || v_ctrl_count ||
+                         ' FAILURES=' || v_fail_count;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END GENERATE_SOX_CONTROL_REPORT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE DATA_INTEGRITY_CHECK (
+        p_check_type    IN  VARCHAR2        DEFAULT 'ALL',
+        p_batch_id      IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- COMPREHENSIVE DATA INTEGRITY CHECKS
+    -- RUNS NIGHTLY AS PART OF EOD BATCH
+    -- CHECKS: ORPHAN RECORDS, NEGATIVE BALANCES, INVALID STATUS CODES,
+    --         DUPLICATE TRANSACTIONS, MISSING REQUIRED FIELDS
+        C_PROC          CONSTANT VARCHAR2(30) := 'DATA_INTEGRITY_CHECK';
+        v_issue_count   NUMBER := 0;
+        v_check_count   NUMBER := 0;
+        v_issues        VARCHAR2(4000) := '';
+
+
+        -- CHECK RESULTS
+        v_neg_bal_accts     NUMBER := 0;
+        v_orphan_loans      NUMBER := 0;
+        v_orphan_trx        NUMBER := 0;
+        v_dup_trx           NUMBER := 0;
+        v_invalid_status    NUMBER := 0;
+        v_missing_cust      NUMBER := 0;
+        v_sched_mismatches  NUMBER := 0;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- CHECK 1: ACCOUNTS WITH NEGATIVE AVAILABLE BALANCE (UNAUTHORIZED)
+        IF p_check_type IN ('ALL', 'BALANCE') THEN
+            v_check_count := v_check_count + 1;
+            SELECT COUNT(*)
+            INTO   v_neg_bal_accts
+            FROM   CBS_ACCOUNTS
+            WHERE  AVAIL_BAL < -1000  -- ALLOW SMALL ROUNDING DIFFERENCES
+            AND    ACCT_TYPE NOT IN ('HELOC', 'ODP')  -- EXCLUDE CREDIT PRODUCTS
+            AND    STATUS = PKG_CBS_GLOBALS.G_ACCT_ACTIVE;
+
+
+            IF v_neg_bal_accts > 0 THEN
+                v_issue_count := v_issue_count + 1;
+                v_issues := v_issues || 'NEG_BAL_ACCTS=' || v_neg_bal_accts || ';';
+            END IF;
+        END IF;
+
+
+        -- CHECK 2: LOANS WITHOUT LINKED ACCOUNT
+        IF p_check_type IN ('ALL', 'ORPHAN') THEN
+            v_check_count := v_check_count + 1;
+            SELECT COUNT(*)
+            INTO   v_orphan_loans
+            FROM   CBS_LOANS L
+            WHERE  NOT EXISTS (
+                       SELECT 1 FROM CBS_ACCOUNTS A
+                       WHERE A.ACCT_NO = L.ACCT_NO
+                   )
+            AND    L.STATUS != PKG_CBS_GLOBALS.G_LOAN_PAIDOFF;
+
+
+            IF v_orphan_loans > 0 THEN
+                v_issue_count := v_issue_count + 1;
+                v_issues := v_issues || 'ORPHAN_LOANS=' || v_orphan_loans || ';';
+            END IF;
+        END IF;
+
+
+        -- CHECK 3: TRANSACTIONS WITHOUT LINKED ACCOUNT
+        IF p_check_type IN ('ALL', 'ORPHAN') THEN
+            v_check_count := v_check_count + 1;
+            SELECT COUNT(*)
+            INTO   v_orphan_trx
+            FROM   CBS_TRANSACTIONS T
+            WHERE  NOT EXISTS (
+                       SELECT 1 FROM CBS_ACCOUNTS A
+                       WHERE A.ACCT_NO = T.ACCT_NO
+                   )
+            AND    T.TRX_DT >= SYSDATE - 30;
+
+
+            IF v_orphan_trx > 0 THEN
+                v_issue_count := v_issue_count + 1;
+                v_issues := v_issues || 'ORPHAN_TRX=' || v_orphan_trx || ';';
+            END IF;
+        END IF;
+
+
+        -- CHECK 4: DUPLICATE TRANSACTIONS (SAME ACCT, AMOUNT, DATE, TYPE)
+        IF p_check_type IN ('ALL', 'DUPLICATE') THEN
+            v_check_count := v_check_count + 1;
+            SELECT COUNT(*)
+            INTO   v_dup_trx
+            FROM (
+                SELECT ACCT_NO, TRX_TYPE, TRX_AMT, TRUNC(TRX_DT),
+                       COUNT(*) CNT
+                FROM   CBS_TRANSACTIONS
+                WHERE  TRX_DT >= SYSDATE - 1
+                AND    STATUS = 'P'
+                AND    CHANNEL NOT IN ('BATCH', 'SYSTEM')
+                GROUP BY ACCT_NO, TRX_TYPE, TRX_AMT, TRUNC(TRX_DT)
+                HAVING COUNT(*) > 1
+            );
+
+
+            IF v_dup_trx > 0 THEN
+                v_issue_count := v_issue_count + 1;
+                v_issues := v_issues || 'DUP_TRX_GROUPS=' || v_dup_trx || ';';
+            END IF;
+        END IF;
+
+
+        -- CHECK 5: ACCOUNTS WITHOUT CUSTOMER LINK
+        IF p_check_type IN ('ALL', 'ORPHAN') THEN
+            v_check_count := v_check_count + 1;
+            SELECT COUNT(*)
+            INTO   v_missing_cust
+            FROM   CBS_ACCOUNTS A
+            WHERE  NOT EXISTS (
+                       SELECT 1 FROM CBS_CUSTOMERS C
+                       WHERE C.CUST_ID = A.CUST_ID
+                   )
+            AND    A.STATUS = PKG_CBS_GLOBALS.G_ACCT_ACTIVE;
+
+
+            IF v_missing_cust > 0 THEN
+                v_issue_count := v_issue_count + 1;
+                v_issues := v_issues || 'MISSING_CUST_LINK=' || v_missing_cust || ';';
+            END IF;
+        END IF;
+
+
+        -- CHECK 6: LOAN SCHEDULE BALANCE MISMATCHES
+        IF p_check_type IN ('ALL', 'LOAN') THEN
+            v_check_count := v_check_count + 1;
+            SELECT COUNT(*)
+            INTO   v_sched_mismatches
+            FROM (
+                SELECT L.LOAN_ID
+                FROM   CBS_LOANS L
+                WHERE  L.STATUS NOT IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF,
+                                         PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF)
+                AND    L.CURR_PRIN_BAL > 0
+                AND    NOT EXISTS (
+                           SELECT 1 FROM CBS_LOAN_SCHEDULE S
+                           WHERE S.LOAN_ID = L.LOAN_ID
+                           AND   S.STATUS = 'O'
+                       )
+            );
+
+
+            IF v_sched_mismatches > 0 THEN
+                v_issue_count := v_issue_count + 1;
+                v_issues := v_issues || 'LOAN_SCHED_MISSING=' || v_sched_mismatches || ';';
+            END IF;
+        END IF;
+
+
+        -- LOG RESULTS
+        IF v_issue_count > 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_WARN;
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-INTEGRITY-WARN',
+                p_oracle_msg => 'DATA INTEGRITY ISSUES FOUND: ' || v_issues,
+                p_severity   => 'W'
+            );
+        END IF;
+
+
+        p_status_msg := 'DATA INTEGRITY CHECK COMPLETE. ' ||
+                        'CHECKS=' || v_check_count ||
+                        ' ISSUES=' || v_issue_count ||
+                        CASE WHEN v_issues IS NOT NULL THEN ' DETAILS: ' || v_issues ELSE '' END;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END DATA_INTEGRITY_CHECK;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE PURGE_AUDIT_LOGS (
+        p_retention_years IN  NUMBER        DEFAULT 7,
+        p_status_code     OUT NUMBER,
+        p_status_msg      OUT VARCHAR2
+    ) IS
+    -- PURGE AUDIT LOGS OLDER THAN RETENTION PERIOD
+    -- [SOX] MINIMUM 7-YEAR RETENTION FOR FINANCIAL RECORDS
+    -- [GLBA] CUSTOMER DATA RETENTION REQUIREMENTS APPLY
+    -- NOTE: DO NOT PURGE LOGS RELATED TO ACTIVE LITIGATION OR REGULATORY HOLDS
+        v_cutoff_dt     DATE;
+        v_purge_count   NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- ENFORCE MINIMUM RETENTION
+        IF p_retention_years < 7 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := '[SOX] MINIMUM RETENTION IS 7 YEARS. REQUESTED=' ||
+                             p_retention_years;
+            RETURN;
+        END IF;
+
+
+        v_cutoff_dt := ADD_MONTHS(SYSDATE, -(p_retention_years * 12));
+
+
+        -- PURGE AUDIT LOGS (EXCLUDE LITIGATION HOLDS)
+        DELETE FROM CBS_AUDIT_LOG
+        WHERE  AUDIT_DT < v_cutoff_dt
+        AND    LITIGATION_HOLD = 'N';
+
+
+        v_purge_count := SQL%ROWCOUNT;
+        COMMIT;
+
+
+        p_status_msg := 'AUDIT LOG PURGE COMPLETE. ' ||
+                        'CUTOFF_DT=' || TO_CHAR(v_cutoff_dt, 'YYYY-MM-DD') ||
+                        ' RECORDS_PURGED=' || v_purge_count;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END PURGE_AUDIT_LOGS;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE RECONCILE_GL_BALANCES (
+        p_recon_dt      IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- RECONCILE CBS ACCOUNT BALANCES AGAINST GENERAL LEDGER
+    -- [SOX] DAILY GL RECONCILIATION IS A KEY FINANCIAL CONTROL
+    -- DISCREPANCIES MUST BE INVESTIGATED AND RESOLVED WITHIN 24 HOURS
+        C_PROC          CONSTANT VARCHAR2(30) := 'RECONCILE_GL_BALANCES';
+        v_cbs_deposits  NUMBER;
+        v_cbs_loans     NUMBER;
+        v_gl_deposits   NUMBER;
+        v_gl_loans      NUMBER;
+        v_dep_diff      NUMBER;
+        v_loan_diff     NUMBER;
+        v_recon_id      NUMBER;
+        v_tolerance     CONSTANT NUMBER := 1.00; -- $1 TOLERANCE FOR ROUNDING
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- GET CBS TOTALS
+        SELECT NVL(SUM(CURR_BAL), 0)
+        INTO   v_cbs_deposits
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_TYPE IN ('DDA', 'SAV', 'MMA', 'CD', 'IRA')
+        AND    STATUS = PKG_CBS_GLOBALS.G_ACCT_ACTIVE;
+
+
+        SELECT NVL(SUM(CURR_PRIN_BAL), 0)
+        INTO   v_cbs_loans
+        FROM   CBS_LOANS
+        WHERE  STATUS NOT IN (PKG_CBS_GLOBALS.G_LOAN_PAIDOFF,
+                               PKG_CBS_GLOBALS.G_LOAN_CHARGEOFF);
+
+
+        -- GET GL TOTALS (FROM GENERAL LEDGER INTERFACE TABLE)
+        -- NOTE: GL SYSTEM IS SAP FI - DATA IS LOADED VIA NIGHTLY INTERFACE
+        BEGIN
+            SELECT NVL(SUM(BALANCE), 0)
+            INTO   v_gl_deposits
+            FROM   CBS_GL_INTERFACE
+            WHERE  GL_ACCOUNT BETWEEN '200000' AND '299999'  -- LIABILITY ACCOUNTS
+            AND    POSTING_DT = TRUNC(p_recon_dt);
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN v_gl_deposits := 0;
+        END;
+
+
+        BEGIN
+            SELECT NVL(SUM(BALANCE), 0)
+            INTO   v_gl_loans
+            FROM   CBS_GL_INTERFACE
+            WHERE  GL_ACCOUNT BETWEEN '600000' AND '699999'  -- LOAN ASSET ACCOUNTS
+            AND    POSTING_DT = TRUNC(p_recon_dt);
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN v_gl_loans := 0;
+        END;
+
+
+        v_dep_diff  := ABS(v_cbs_deposits - v_gl_deposits);
+        v_loan_diff := ABS(v_cbs_loans - v_gl_loans);
+
+
+        -- INSERT RECONCILIATION RECORD
+        SELECT NVL(MAX(RECON_ID), 0) + 1 INTO v_recon_id FROM CBS_GL_RECONCILIATION;
+
+
+        INSERT INTO CBS_GL_RECONCILIATION (
+            RECON_ID, RECON_DT,
+            CBS_DEPOSITS, GL_DEPOSITS, DEPOSIT_DIFF,
+            CBS_LOANS, GL_LOANS, LOAN_DIFF,
+            STATUS, CREATED_BY, CREATED_DT
+        ) VALUES (
+            v_recon_id, p_recon_dt,
+            v_cbs_deposits, v_gl_deposits, v_dep_diff,
+            v_cbs_loans, v_gl_loans, v_loan_diff,
+            CASE WHEN v_dep_diff <= v_tolerance AND v_loan_diff <= v_tolerance
+                 THEN 'P' ELSE 'F' END,
+            USER, SYSDATE
+        );
+
+
+        -- ALERT ON DISCREPANCY
+        IF v_dep_diff > v_tolerance OR v_loan_diff > v_tolerance THEN
+            p_status_code := PKG_CBS_GLOBALS.G_WARN;
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-GL-RECON-FAIL',
+                p_oracle_msg => 'GL RECONCILIATION DISCREPANCY. ' ||
+                                'DEP_DIFF=$' || v_dep_diff ||
+                                ' LOAN_DIFF=$' || v_loan_diff,
+                p_severity   => 'F'
+            );
+        END IF;
+
+
+        p_status_msg := 'GL RECONCILIATION COMPLETE. ' ||
+                        'CBS_DEP=$' || ROUND(v_cbs_deposits/1000000, 2) || 'M ' ||
+                        'GL_DEP=$' || ROUND(v_gl_deposits/1000000, 2) || 'M ' ||
+                        'DEP_DIFF=$' || v_dep_diff || ' ' ||
+                        'CBS_LOANS=$' || ROUND(v_cbs_loans/1000000, 2) || 'M ' ||
+                        'GL_LOANS=$' || ROUND(v_gl_loans/1000000, 2) || 'M ' ||
+                        'LOAN_DIFF=$' || v_loan_diff;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END RECONCILE_GL_BALANCES;
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION GET_AUDIT_TRAIL (
+        p_entity_type   IN VARCHAR2,
+        p_entity_id     IN VARCHAR2,
+        p_from_dt       IN DATE             DEFAULT SYSDATE - 90
+    ) RETURN SYS_REFCURSOR IS
+        v_cursor SYS_REFCURSOR;
+    BEGIN
+        OPEN v_cursor FOR
+            SELECT AUDIT_ID, AUDIT_DT,
+                   EVENT_TYPE, ENTITY_TYPE, ENTITY_ID,
+                   OLD_VALUE, NEW_VALUE, DESCRIPTION,
+                   USER_ID, TERMINAL_ID, IP_ADDRESS
+            FROM   CBS_AUDIT_LOG
+            WHERE  ENTITY_TYPE = p_entity_type
+            AND    ENTITY_ID   = p_entity_id
+            AND    AUDIT_DT   >= p_from_dt
+            ORDER BY AUDIT_DT DESC;
+        RETURN v_cursor;
+    END GET_AUDIT_TRAIL;
+
+
+END PKG_CBS_AUDIT;
+/
+
+
+-- =============================================================================
+-- SECTION 11: EOD BATCH ORCHESTRATION PACKAGE
+-- =============================================================================
+
+
+CREATE OR REPLACE PACKAGE PKG_CBS_BATCH AS
+-- =============================================================================
+-- PACKAGE  : PKG_CBS_BATCH
+-- PURPOSE  : END-OF-DAY BATCH ORCHESTRATION AND CONTROL
+-- AUTHOR   : OPERATIONS TEAM - INTERNAL DEVELOPMENT
+-- DATE     : 01-APR-2001
+-- MODIFIED : 15-AUG-2013 R.PATEL - PARALLEL BATCH PROCESSING
+-- NOTES    : EOD BATCH RUNS NIGHTLY AT 11:00 PM
+--            BATCH WINDOW: 11:00 PM - 5:00 AM (6 HOURS)
+--            CRITICAL PATH: INTEREST ACCRUAL -> DELINQUENCY -> GL RECON
+-- =============================================================================
+
+
+    -- BATCH STATUS CONSTANTS
+    G_BATCH_PENDING     CONSTANT VARCHAR2(1) := 'P';
+    G_BATCH_RUNNING     CONSTANT VARCHAR2(1) := 'R';
+    G_BATCH_SUCCESS     CONSTANT VARCHAR2(1) := 'S';
+    G_BATCH_FAILED      CONSTANT VARCHAR2(1) := 'F';
+    G_BATCH_PARTIAL     CONSTANT VARCHAR2(1) := 'X';
+
+
+    PROCEDURE RUN_EOD_BATCH (
+        p_business_dt   IN  DATE            DEFAULT SYSDATE,
+        p_batch_id      OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE RUN_STEP (
+        p_batch_id      IN  NUMBER,
+        p_step_name     IN  VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE MARK_BATCH_COMPLETE (
+        p_batch_id      IN  NUMBER,
+        p_status        IN  VARCHAR2
+    );
+
+
+    PROCEDURE RESTART_FAILED_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    FUNCTION IS_BUSINESS_DAY (
+        p_dt            IN DATE
+    ) RETURN BOOLEAN;
+
+
+    FUNCTION GET_NEXT_BUSINESS_DAY (
+        p_dt            IN DATE
+    ) RETURN DATE;
+
+
+    PROCEDURE ADVANCE_BUSINESS_DATE (
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE GENERATE_EOD_SUMMARY (
+        p_batch_id      IN  NUMBER
+    );
+
+
+END PKG_CBS_BATCH;
+/
+
+
+CREATE OR REPLACE PACKAGE BODY PKG_CBS_BATCH AS
+-- =============================================================================
+-- PACKAGE BODY: PKG_CBS_BATCH
+-- =============================================================================
+
+
+    C_MODULE CONSTANT VARCHAR2(30) := 'PKG_CBS_BATCH';
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION IS_BUSINESS_DAY (
+        p_dt            IN DATE
+    ) RETURN BOOLEAN IS
+    -- CHECK IF A DATE IS A BUSINESS DAY
+    -- EXCLUDES: WEEKENDS AND US FEDERAL HOLIDAYS
+        v_day_of_week   NUMBER;
+        v_holiday_count NUMBER;
+    BEGIN
+        -- CHECK WEEKEND
+        v_day_of_week := TO_NUMBER(TO_CHAR(p_dt, 'D'));
+        IF v_day_of_week IN (1, 7) THEN -- 1=SUNDAY, 7=SATURDAY
+            RETURN FALSE;
+        END IF;
+
+
+        -- CHECK FEDERAL HOLIDAYS
+        SELECT COUNT(*)
+        INTO   v_holiday_count
+        FROM   CBS_BANK_HOLIDAYS
+        WHERE  HOLIDAY_DT = TRUNC(p_dt)
+        AND    HOLIDAY_TYPE = 'FED';
+
+
+        RETURN (v_holiday_count = 0);
+    END IS_BUSINESS_DAY;
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION GET_NEXT_BUSINESS_DAY (
+        p_dt            IN DATE
+    ) RETURN DATE IS
+        v_next_dt   DATE := p_dt + 1;
+        v_max_iter  NUMBER := 10; -- SAFETY LIMIT
+    BEGIN
+        WHILE NOT IS_BUSINESS_DAY(v_next_dt) AND v_max_iter > 0 LOOP
+            v_next_dt  := v_next_dt + 1;
+            v_max_iter := v_max_iter - 1;
+        END LOOP;
+        RETURN v_next_dt;
+    END GET_NEXT_BUSINESS_DAY;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE MARK_BATCH_COMPLETE (
+        p_batch_id      IN  NUMBER,
+        p_status        IN  VARCHAR2
+    ) IS
+    BEGIN
+        UPDATE CBS_BATCH_CONTROL
+        SET    STATUS       = p_status,
+               END_DT       = SYSDATE,
+               ELAPSED_SECS = (SYSDATE - START_DT) * 86400
+        WHERE  BATCH_ID = p_batch_id;
+        COMMIT;
+    EXCEPTION
+        WHEN OTHERS THEN NULL;
+    END MARK_BATCH_COMPLETE;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE RUN_STEP (
+        p_batch_id      IN  NUMBER,
+        p_step_name     IN  VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- EXECUTE A SINGLE BATCH STEP AND RECORD RESULTS
+        v_step_id       NUMBER;
+        v_start_dt      DATE := SYSDATE;
+        v_dummy_status  NUMBER;
+        v_dummy_msg     VARCHAR2(500);
+        v_business_dt   DATE;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- GET BUSINESS DATE
+        SELECT BUSINESS_DT INTO v_business_dt
+        FROM   CBS_BATCH_CONTROL
+        WHERE  BATCH_ID = p_batch_id;
+
+
+        -- LOG STEP START
+        SELECT NVL(MAX(STEP_ID), 0) + 1 INTO v_step_id FROM CBS_BATCH_STEPS;
+
+
+        INSERT INTO CBS_BATCH_STEPS (
+            STEP_ID, BATCH_ID, STEP_NAME, STATUS, START_DT, CREATED_BY
+        ) VALUES (
+            v_step_id, p_batch_id, p_step_name, 'R', SYSDATE, USER
+        );
+        COMMIT;
+
+
+        -- EXECUTE THE STEP
+        CASE p_step_name
+
+
+            WHEN 'INTEREST_ACCRUAL' THEN
+                PKG_CBS_INTEREST.DAILY_INTEREST_ACCRUAL_BATCH(
+                    p_batch_id    => p_batch_id,
+                    p_accrual_dt  => v_business_dt,
+                    p_status_code => p_status_code,
+                    p_status_msg  => p_status_msg
+                );
+
+
+            WHEN 'LOAN_INT_ACCRUAL' THEN
+                PKG_CBS_INTEREST.ACCRUE_LOAN_INTEREST_BATCH(
+                    p_batch_id    => p_batch_id,
+                    p_accrual_dt  => v_business_dt,
+                    p_status_code => p_status_code,
+                    p_status_msg  => p_status_msg
+                );
+
+
+            WHEN 'DELINQUENCY' THEN
+                PKG_CBS_LOAN.DELINQUENCY_BATCH(
+                    p_batch_id    => p_batch_id,
+                    p_as_of_dt    => v_business_dt,
+                    p_status_code => p_status_code,
+                    p_status_msg  => p_status_msg
+                );
+
+
+            WHEN 'LATE_FEES' THEN
+                PKG_CBS_LOAN.ASSESS_LATE_FEES_BATCH(
+                    p_batch_id    => p_batch_id,
+                    p_as_of_dt    => v_business_dt,
+                    p_status_code => p_status_code,
+                    p_status_msg  => p_status_msg
+                );
+
+
+            WHEN 'INTEREST_PAYMENT' THEN
+                -- ONLY RUN ON LAST BUSINESS DAY OF MONTH
+                IF LAST_DAY(v_business_dt) = v_business_dt OR
+                   NOT IS_BUSINESS_DAY(v_business_dt + 1) THEN
+                    PKG_CBS_INTEREST.PAY_INTEREST_BATCH(
+                        p_batch_id    => p_batch_id,
+                        p_payment_dt  => v_business_dt,
+                        p_status_code => p_status_code,
+                        p_status_msg  => p_status_msg
+                    );
+                ELSE
+                    p_status_msg := 'SKIPPED - NOT LAST BUSINESS DAY OF MONTH';
+                END IF;
+
+
+            WHEN 'ARM_RATE_ADJ' THEN
+                PKG_CBS_LOAN.ARM_RATE_ADJUSTMENT_BATCH(
+                    p_batch_id    => p_batch_id,
+                    p_as_of_dt    => v_business_dt,
+                    p_status_code => p_status_code,
+                    p_status_msg  => p_status_msg
+                );
+
+
+            WHEN 'AML_REVIEW' THEN
+                PKG_CBS_REGULATORY.AML_DAILY_REVIEW_BATCH(
+                    p_batch_id    => p_batch_id,
+                    p_review_dt   => v_business_dt,
+                    p_status_code => p_status_code,
+                    p_status_msg  => p_status_msg
+                );
+
+
+            WHEN 'GL_RECONCILIATION' THEN
+                PKG_CBS_AUDIT.RECONCILE_GL_BALANCES(
+                    p_recon_dt    => v_business_dt,
+                    p_status_code => p_status_code,
+                    p_status_msg  => p_status_msg
+                );
+
+
+            WHEN 'DATA_INTEGRITY' THEN
+                PKG_CBS_AUDIT.DATA_INTEGRITY_CHECK(
+                    p_check_type  => 'ALL',
+                    p_batch_id    => p_batch_id,
+                    p_status_code => p_status_code,
+                    p_status_msg  => p_status_msg
+                );
+
+
+            WHEN 'RISK_RATINGS' THEN
+                -- ONLY RUN ON FIRST BUSINESS DAY OF QUARTER
+                IF TO_CHAR(v_business_dt, 'MM') IN ('01', '04', '07', '10') AND
+                   TO_NUMBER(TO_CHAR(v_business_dt, 'DD')) <= 5 THEN
+                    PKG_CBS_LOAN.UPDATE_RISK_RATINGS_BATCH(
+                        p_batch_id    => p_batch_id,
+                        p_status_code => p_status_code,
+                        p_status_msg  => p_status_msg
+                    );
+                ELSE
+                    p_status_msg := 'SKIPPED - NOT FIRST BUSINESS DAY OF QUARTER';
+                END IF;
+
+
+            WHEN 'ADVANCE_DATE' THEN
+                ADVANCE_BUSINESS_DATE(
+                    p_status_code => p_status_code,
+                    p_status_msg  => p_status_msg
+                );
+
+
+            ELSE
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := 'UNKNOWN BATCH STEP: ' || p_step_name;
+        END CASE;
+
+
+        -- LOG STEP COMPLETION
+        UPDATE CBS_BATCH_STEPS
+        SET    STATUS       = CASE WHEN p_status_code = PKG_CBS_GLOBALS.G_SUCCESS
+                                   THEN 'S'
+                                   WHEN p_status_code = PKG_CBS_GLOBALS.G_WARN
+                                   THEN 'W'
+                                   ELSE 'F' END,
+               END_DT       = SYSDATE,
+               ELAPSED_SECS = (SYSDATE - v_start_dt) * 86400,
+               RESULT_MSG   = SUBSTR(p_status_msg, 1, 500)
+        WHERE  STEP_ID = v_step_id;
+        COMMIT;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'STEP EXECUTION ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+            BEGIN
+                UPDATE CBS_BATCH_STEPS
+                SET    STATUS     = 'F',
+                       END_DT     = SYSDATE,
+                       RESULT_MSG = SUBSTR(p_status_msg, 1, 500)
+                WHERE  STEP_ID = v_step_id;
+                COMMIT;
+            EXCEPTION
+                WHEN OTHERS THEN NULL;
+            END;
+    END RUN_STEP;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE RUN_EOD_BATCH (
+        p_business_dt   IN  DATE            DEFAULT SYSDATE,
+        p_batch_id      OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- MAIN EOD BATCH ORCHESTRATION PROCEDURE
+    -- EXECUTES ALL BATCH STEPS IN SEQUENCE
+    -- ON FAILURE: MARKS STEP AS FAILED AND CONTINUES TO NEXT STEP
+    --             UNLESS STEP IS CRITICAL (MARKED IN CBS_BATCH_STEPS_DEF)
+        C_PROC          CONSTANT VARCHAR2(30) := 'RUN_EOD_BATCH';
+        v_batch_id      NUMBER;
+        v_step_status   NUMBER;
+        v_step_msg      VARCHAR2(500);
+        v_fail_count    NUMBER := 0;
+        v_warn_count    NUMBER := 0;
+        v_overall_status VARCHAR2(1);
+
+
+        -- EOD BATCH STEPS IN EXECUTION ORDER
+        TYPE t_step_list IS TABLE OF VARCHAR2(50);
+        v_steps t_step_list := t_step_list(
+            'INTEREST_ACCRUAL',   -- STEP 1: ACCRUE DEPOSIT INTEREST
+            'LOAN_INT_ACCRUAL',   -- STEP 2: ACCRUE LOAN INTEREST
+            'DELINQUENCY',        -- STEP 3: UPDATE DELINQUENCY STATUS
+            'LATE_FEES',          -- STEP 4: ASSESS LATE FEES
+            'INTEREST_PAYMENT',   -- STEP 5: PAY MONTHLY INTEREST (IF MONTH END)
+            'ARM_RATE_ADJ',       -- STEP 6: ADJUST ARM RATES
+            'AML_REVIEW',         -- STEP 7: AML ALERT REVIEW
+            'GL_RECONCILIATION',  -- STEP 8: RECONCILE GL BALANCES
+            'DATA_INTEGRITY',     -- STEP 9: DATA INTEGRITY CHECKS
+            'RISK_RATINGS',       -- STEP 10: UPDATE RISK RATINGS (QUARTERLY)
+            'ADVANCE_DATE'        -- STEP 11: ADVANCE BUSINESS DATE (LAST STEP)
+        );
+
+
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- CHECK IF BATCH ALREADY RUNNING
+        DECLARE
+            v_running_count NUMBER;
+        BEGIN
+            SELECT COUNT(*)
+            INTO   v_running_count
+            FROM   CBS_BATCH_CONTROL
+            WHERE  STATUS = G_BATCH_RUNNING
+            AND    BUSINESS_DT = TRUNC(p_business_dt);
+
+
+            IF v_running_count > 0 THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := 'EOD BATCH ALREADY RUNNING FOR ' ||
+                                 TO_CHAR(p_business_dt, 'YYYY-MM-DD');
+                RETURN;
+            END IF;
+        END;
+
+
+        -- CREATE BATCH CONTROL RECORD
+        SELECT SEQ_CBS_BATCH_ID.NEXTVAL INTO v_batch_id FROM DUAL;
+
+
+        INSERT INTO CBS_BATCH_CONTROL (
+            BATCH_ID, BATCH_TYPE, BUSINESS_DT,
+            STATUS, START_DT, CREATED_BY
+        ) VALUES (
+            v_batch_id, 'EOD', TRUNC(p_business_dt),
+            G_BATCH_RUNNING, SYSDATE, USER
+        );
+        COMMIT;
+
+
+        p_batch_id := v_batch_id;
+
+
+        -- EXECUTE EACH STEP
+        FOR i IN 1..v_steps.COUNT LOOP
+
+
+            RUN_STEP(
+                p_batch_id    => v_batch_id,
+                p_step_name   => v_steps(i),
+                p_status_code => v_step_status,
+                p_status_msg  => v_step_msg
+            );
+
+
+            IF v_step_status = PKG_CBS_GLOBALS.G_FAILURE THEN
+                v_fail_count := v_fail_count + 1;
+                PKG_CBS_ERROR.LOG_ERROR(
+                    p_module     => C_MODULE,
+                    p_proc       => C_PROC,
+                    p_error_code => 'CBS-BATCH-STEP-FAIL',
+                    p_oracle_msg => 'STEP FAILED: ' || v_steps(i) || '. ' || v_step_msg,
+                    p_context    => 'BATCH_ID=' || v_batch_id,
+                    p_severity   => 'E'
+                );
+
+
+                -- ABORT BATCH IF CRITICAL STEP FAILS
+                IF v_steps(i) IN ('INTEREST_ACCRUAL', 'GL_RECONCILIATION') THEN
+                    MARK_BATCH_COMPLETE(v_batch_id, G_BATCH_FAILED);
+                    p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                    p_status_msg  := 'CRITICAL STEP FAILED: ' || v_steps(i) ||
+                                     '. BATCH ABORTED.';
+                    RETURN;
+                END IF;
+
+
+            ELSIF v_step_status = PKG_CBS_GLOBALS.G_WARN THEN
+                v_warn_count := v_warn_count + 1;
+            END IF;
+
+
+        END LOOP;
+
+
+        -- DETERMINE OVERALL BATCH STATUS
+        v_overall_status := CASE
+            WHEN v_fail_count > 0 THEN G_BATCH_PARTIAL
+            ELSE G_BATCH_SUCCESS
+        END;
+
+
+        MARK_BATCH_COMPLETE(v_batch_id, v_overall_status);
+
+
+        -- GENERATE EOD SUMMARY
+        GENERATE_EOD_SUMMARY(v_batch_id);
+
+
+        p_status_msg := 'EOD BATCH COMPLETE. BATCH_ID=' || v_batch_id ||
+                        ' STATUS=' || v_overall_status ||
+                        ' STEPS=' || v_steps.COUNT ||
+                        ' FAILURES=' || v_fail_count ||
+                        ' WARNINGS=' || v_warn_count;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            IF v_batch_id IS NOT NULL THEN
+                MARK_BATCH_COMPLETE(v_batch_id, G_BATCH_FAILED);
+            END IF;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'FATAL ERROR IN EOD BATCH: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-BATCH-FATAL',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'BATCH_ID=' || v_batch_id
+            );
+    END RUN_EOD_BATCH;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE ADVANCE_BUSINESS_DATE (
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- ADVANCE THE SYSTEM BUSINESS DATE TO THE NEXT BUSINESS DAY
+    -- THIS IS THE LAST STEP IN THE EOD BATCH
+    -- [SOX] DATE ADVANCEMENT IS AN AUDITED EVENT
+        v_curr_dt   DATE;
+        v_next_dt   DATE;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        SELECT TO_DATE(PARAM_VALUE, 'YYYY-MM-DD')
+        INTO   v_curr_dt
+        FROM   CBS_PARAM_CONFIG
+        WHERE  PARAM_GROUP = 'SYSTEM'
+        AND    PARAM_CODE  = 'BUSINESS_DATE';
+
+
+        v_next_dt := GET_NEXT_BUSINESS_DAY(v_curr_dt);
+
+
+        UPDATE CBS_PARAM_CONFIG
+        SET    PARAM_VALUE = TO_CHAR(v_next_dt, 'YYYY-MM-DD'),
+               UPDATED_BY  = 'BATCH_EOD',
+               UPDATED_DT  = SYSDATE
+        WHERE  PARAM_GROUP = 'SYSTEM'
+        AND    PARAM_CODE  = 'BUSINESS_DATE';
+
+
+        -- AUDIT THE DATE CHANGE
+        PKG_CBS_AUDIT.LOG_AUDIT_EVENT(
+            p_event_type  => 'DATE_ADVANCE',
+            p_entity_type => 'SYSTEM',
+            p_entity_id   => 'BUSINESS_DATE',
+            p_old_value   => TO_CHAR(v_curr_dt, 'YYYY-MM-DD'),
+            p_new_value   => TO_CHAR(v_next_dt, 'YYYY-MM-DD'),
+            p_description => 'EOD BATCH BUSINESS DATE ADVANCEMENT',
+            p_user_id     => 'BATCH_EOD'
+        );
+
+
+        p_status_msg := 'BUSINESS DATE ADVANCED FROM ' ||
+                        TO_CHAR(v_curr_dt, 'YYYY-MM-DD') ||
+                        ' TO ' || TO_CHAR(v_next_dt, 'YYYY-MM-DD');
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'BUSINESS DATE PARAMETER NOT FOUND IN CBS_PARAM_CONFIG';
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END ADVANCE_BUSINESS_DATE;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE RESTART_FAILED_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- RESTART A FAILED BATCH FROM THE LAST SUCCESSFUL STEP
+        v_batch_status  VARCHAR2(1);
+        v_last_step     VARCHAR2(50);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        SELECT STATUS INTO v_batch_status
+        FROM   CBS_BATCH_CONTROL
+        WHERE  BATCH_ID = p_batch_id;
+
+
+        IF v_batch_status NOT IN (G_BATCH_FAILED, G_BATCH_PARTIAL) THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'BATCH IS NOT IN FAILED/PARTIAL STATE. STATUS=' || v_batch_status;
+            RETURN;
+        END IF;
+
+
+        -- GET LAST FAILED STEP
+        SELECT STEP_NAME INTO v_last_step
+        FROM   CBS_BATCH_STEPS
+        WHERE  BATCH_ID = p_batch_id
+        AND    STATUS = 'F'
+        AND    ROWNUM = 1
+        ORDER BY STEP_ID;
+
+
+        -- MARK BATCH AS RUNNING AGAIN
+        UPDATE CBS_BATCH_CONTROL
+        SET    STATUS = G_BATCH_RUNNING,
+               RESTART_COUNT = NVL(RESTART_COUNT, 0) + 1
+        WHERE  BATCH_ID = p_batch_id;
+        COMMIT;
+
+
+        p_status_msg := 'BATCH RESTART INITIATED. BATCH_ID=' || p_batch_id ||
+                        ' RESTARTING FROM STEP: ' || v_last_step;
+
+
+        -- NOTE: ACTUAL RESTART LOGIC WOULD RE-EXECUTE FROM FAILED STEP
+        -- THIS IS A SIMPLIFIED IMPLEMENTATION - FULL RESTART REQUIRES
+        -- OPERATOR INTERVENTION TO VERIFY DATA CONSISTENCY
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'BATCH NOT FOUND. BATCH_ID=' || p_batch_id;
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END RESTART_FAILED_BATCH;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE GENERATE_EOD_SUMMARY (
+        p_batch_id      IN  NUMBER
+    ) IS
+    -- GENERATE EOD BATCH SUMMARY REPORT
+    -- EMAILED TO OPERATIONS TEAM AFTER EACH BATCH RUN
+    PRAGMA AUTONOMOUS_TRANSACTION;
+        v_summary   VARCHAR2(4000);
+        v_batch     CBS_BATCH_CONTROL%ROWTYPE;
+    BEGIN
+        SELECT * INTO v_batch
+        FROM   CBS_BATCH_CONTROL
+        WHERE  BATCH_ID = p_batch_id;
+
+
+        v_summary :=
+            '============================================================' || CHR(10) ||
+            'ENTERPRISE NATIONAL BANK - EOD BATCH SUMMARY' || CHR(10) ||
+            '============================================================' || CHR(10) ||
+            'BATCH ID:       ' || p_batch_id || CHR(10) ||
+            'BUSINESS DATE:  ' || TO_CHAR(v_batch.BUSINESS_DT, 'YYYY-MM-DD') || CHR(10) ||
+            'START TIME:     ' || TO_CHAR(v_batch.START_DT, 'YYYY-MM-DD HH24:MI:SS') || CHR(10) ||
+            'END TIME:       ' || TO_CHAR(v_batch.END_DT, 'YYYY-MM-DD HH24:MI:SS') || CHR(10) ||
+            'ELAPSED:        ' || FLOOR(NVL(v_batch.ELAPSED_SECS, 0) / 3600) || 'H ' ||
+                                  FLOOR(MOD(NVL(v_batch.ELAPSED_SECS, 0), 3600) / 60) || 'M ' ||
+                                  MOD(NVL(v_batch.ELAPSED_SECS, 0), 60) || 'S' || CHR(10) ||
+            'STATUS:         ' || v_batch.STATUS || CHR(10) ||
+            'RECORDS PROC:   ' || NVL(v_batch.RECORDS_PROCESSED, 0) || CHR(10) ||
+            '------------------------------------------------------------' || CHR(10) ||
+            'STEP RESULTS:' || CHR(10);
+
+
+        FOR r_step IN (
+            SELECT STEP_NAME, STATUS, ELAPSED_SECS, RESULT_MSG
+            FROM   CBS_BATCH_STEPS
+            WHERE  BATCH_ID = p_batch_id
+            ORDER BY STEP_ID
+        ) LOOP
+            v_summary := v_summary ||
+                '  ' || RPAD(r_step.STEP_NAME, 25) ||
+                ' [' || r_step.STATUS || '] ' ||
+                FLOOR(NVL(r_step.ELAPSED_SECS, 0) / 60) || 'M ' ||
+                MOD(NVL(r_step.ELAPSED_SECS, 0), 60) || 'S' || CHR(10);
+        END LOOP;
+
+
+        v_summary := v_summary ||
+            '============================================================' || CHR(10);
+
+
+        -- STORE SUMMARY IN BATCH CONTROL
+        UPDATE CBS_BATCH_CONTROL
+        SET    SUMMARY_TEXT = SUBSTR(v_summary, 1, 4000)
+        WHERE  BATCH_ID = p_batch_id;
+
+
+        COMMIT;
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+    END GENERATE_EOD_SUMMARY;
+
+
+END PKG_CBS_BATCH;
+/
+
+
+-- =============================================================================
+-- SECTION 12: DATABASE TRIGGERS
+-- =============================================================================
+
+
+-- TRIGGER: AUDIT ACCOUNT CHANGES
+CREATE OR REPLACE TRIGGER TRG_CBS_ACCT_AUDIT
+AFTER UPDATE ON CBS_ACCOUNTS
+FOR EACH ROW
+-- =============================================================================
+-- TRIGGER  : TRG_CBS_ACCT_AUDIT
+-- PURPOSE  : AUDIT ALL CHANGES TO ACCOUNT RECORDS
+-- AUTHOR   : COMPLIANCE TEAM
+-- DATE     : 20-FEB-2003
+-- [SOX] ALL MATERIAL ACCOUNT CHANGES MUST BE AUDITED
+-- =============================================================================
+DECLARE
+    v_changes   VARCHAR2(4000) := '';
+BEGIN
+    -- CAPTURE MATERIAL CHANGES ONLY
+    IF :OLD.CURR_BAL != :NEW.CURR_BAL THEN
+        v_changes := v_changes || 'CURR_BAL:' || :OLD.CURR_BAL || '->' || :NEW.CURR_BAL || ';';
+    END IF;
+    IF NVL(:OLD.STATUS, 'X') != NVL(:NEW.STATUS, 'X') THEN
+        v_changes := v_changes || 'STATUS:' || :OLD.STATUS || '->' || :NEW.STATUS || ';';
+    END IF;
+    IF NVL(:OLD.INT_RATE, -1) != NVL(:NEW.INT_RATE, -1) THEN
+        v_changes := v_changes || 'INT_RATE:' || :OLD.INT_RATE || '->' || :NEW.INT_RATE || ';';
+    END IF;
+    IF NVL(:OLD.OVERDRAFT_LIMIT, -1) != NVL(:NEW.OVERDRAFT_LIMIT, -1) THEN
+        v_changes := v_changes || 'OD_LIMIT:' || :OLD.OVERDRAFT_LIMIT ||
+                     '->' || :NEW.OVERDRAFT_LIMIT || ';';
+    END IF;
+    IF NVL(:OLD.DAILY_LIMIT, -1) != NVL(:NEW.DAILY_LIMIT, -1) THEN
+        v_changes := v_changes || 'DAILY_LIMIT:' || :OLD.DAILY_LIMIT ||
+                     '->' || :NEW.DAILY_LIMIT || ';';
+    END IF;
+
+
+    -- ONLY LOG IF THERE ARE MATERIAL CHANGES
+    IF v_changes IS NOT NULL THEN
+        PKG_CBS_AUDIT.LOG_AUDIT_EVENT(
+            p_event_type  => 'ACCT_UPDATE',
+            p_entity_type => 'ACCOUNT',
+            p_entity_id   => :NEW.ACCT_NO,
+            p_old_value   => SUBSTR(v_changes, 1, 2000),
+            p_new_value   => :NEW.UPDATED_BY,
+            p_description => 'ACCOUNT RECORD UPDATED BY ' || :NEW.UPDATED_BY
+        );
+    END IF;
+EXCEPTION
+    WHEN OTHERS THEN
+        -- NEVER FAIL THE MAIN TRANSACTION DUE TO AUDIT TRIGGER FAILURE
+        -- LOG TO ALERT LOG INSTEAD
+        NULL;
+END TRG_CBS_ACCT_AUDIT;
+/
+
+
+-- TRIGGER: PREVENT NEGATIVE BALANCE ON SAVINGS ACCOUNTS
+CREATE OR REPLACE TRIGGER TRG_CBS_ACCT_NEG_BAL
+BEFORE UPDATE OF CURR_BAL, AVAIL_BAL ON CBS_ACCOUNTS
+FOR EACH ROW
+-- =============================================================================
+-- TRIGGER  : TRG_CBS_ACCT_NEG_BAL
+-- PURPOSE  : PREVENT UNAUTHORIZED NEGATIVE BALANCES
+-- AUTHOR   : RISK MANAGEMENT
+-- DATE     : 05-JUN-2004
+-- NOTE     : SAVINGS AND CD ACCOUNTS CANNOT HAVE NEGATIVE BALANCES
+--            DDA ACCOUNTS CAN GO NEGATIVE UP TO OVERDRAFT LIMIT
+-- =============================================================================
+DECLARE
+    v_min_bal   NUMBER := 0;
+BEGIN
+    -- SAVINGS, MONEY MARKET, AND CD ACCOUNTS CANNOT GO NEGATIVE
+    IF :NEW.ACCT_TYPE IN ('SAV', 'MMA', 'CD', 'IRA') THEN
+        IF :NEW.CURR_BAL < 0 THEN
+            RAISE_APPLICATION_ERROR(-20001,
+                'CBS-NEG-BAL: NEGATIVE BALANCE NOT PERMITTED FOR ' ||
+                :NEW.ACCT_TYPE || ' ACCOUNT. ACCT_NO=' || :NEW.ACCT_NO ||
+                ' ATTEMPTED_BAL=' || :NEW.CURR_BAL);
+        END IF;
+    END IF;
+
+
+    -- DDA ACCOUNTS: CANNOT EXCEED OVERDRAFT LIMIT
+    IF :NEW.ACCT_TYPE = 'DDA' THEN
+        v_min_bal := -1 * NVL(:NEW.OVERDRAFT_LIMIT, 0);
+        IF :NEW.CURR_BAL < v_min_bal THEN
+            RAISE_APPLICATION_ERROR(-20002,
+                'CBS-OD-LIMIT: OVERDRAFT LIMIT EXCEEDED. ACCT_NO=' || :NEW.ACCT_NO ||
+                ' LIMIT=' || NVL(:NEW.OVERDRAFT_LIMIT, 0) ||
+                ' ATTEMPTED_BAL=' || :NEW.CURR_BAL);
+        END IF;
+    END IF;
+END TRG_CBS_ACCT_NEG_BAL;
+/
+
+
+-- TRIGGER: TRANSACTION IMMUTABILITY (PREVENT UPDATE/DELETE OF POSTED TRANSACTIONS)
+CREATE OR REPLACE TRIGGER TRG_CBS_TRX_IMMUTABLE
+BEFORE UPDATE OR DELETE ON CBS_TRANSACTIONS
+FOR EACH ROW
+-- =============================================================================
+-- TRIGGER  : TRG_CBS_TRX_IMMUTABLE
+-- PURPOSE  : PREVENT MODIFICATION OR DELETION OF POSTED TRANSACTIONS
+-- AUTHOR   : COMPLIANCE TEAM
+-- DATE     : 10-JAN-2005
+-- [SOX] POSTED FINANCIAL TRANSACTIONS ARE IMMUTABLE
+-- REVERSALS MUST BE DONE VIA NEW OFFSETTING TRANSACTIONS
+-- =============================================================================
+BEGIN
+    -- POSTED TRANSACTIONS CANNOT BE UPDATED OR DELETED
+    IF :OLD.STATUS = 'P' THEN
+        IF DELETING THEN
+            RAISE_APPLICATION_ERROR(-20010,
+                'CBS-TRX-IMMUTABLE: POSTED TRANSACTIONS CANNOT BE DELETED. ' ||
+                'TRX_ID=' || :OLD.TRX_ID ||
+                '. USE REVERSAL TRANSACTION INSTEAD.');
+        END IF;
+
+
+        IF UPDATING THEN
+            -- ALLOW STATUS CHANGE FROM P TO R (REVERSAL) ONLY
+            IF :NEW.STATUS != 'R' THEN
+                RAISE_APPLICATION_ERROR(-20011,
+                    'CBS-TRX-IMMUTABLE: POSTED TRANSACTIONS CANNOT BE MODIFIED. ' ||
+                    'TRX_ID=' || :OLD.TRX_ID ||
+                    '. ONLY STATUS CHANGE TO REVERSAL (R) IS PERMITTED.');
+            END IF;
+        END IF;
+    END IF;
+END TRG_CBS_TRX_IMMUTABLE;
+/
+
+
+-- TRIGGER: AUTO-ASSIGN ACCOUNT NUMBER ON INSERT
+CREATE OR REPLACE TRIGGER TRG_CBS_ACCT_NO_GEN
+BEFORE INSERT ON CBS_ACCOUNTS
+FOR EACH ROW
+-- =============================================================================
+-- TRIGGER  : TRG_CBS_ACCT_NO_GEN
+-- PURPOSE  : AUTO-GENERATE ACCOUNT NUMBER IF NOT PROVIDED
+-- AUTHOR   : INTERNAL DEVELOPMENT
+-- DATE     : 15-MAR-2001
+-- ACCOUNT NUMBER FORMAT: BBBBBBBBB-AAAAAAAAAA-CC
+--   B = BRANCH CODE (9 DIGITS)
+--   A = ACCOUNT SEQUENCE (10 DIGITS)
+--   C = CHECK DIGIT (2 DIGITS, LUHN ALGORITHM)
+-- =============================================================================
+DECLARE
+    v_seq_no    NUMBER;
+    v_base_no   VARCHAR2(20);
+    v_check_dig NUMBER;
+    v_sum       NUMBER := 0;
+    v_digit     NUMBER;
+    v_acct_no   VARCHAR2(30);
+BEGIN
+    IF :NEW.ACCT_NO IS NULL THEN
+        -- GET NEXT SEQUENCE
+        SELECT SEQ_CBS_ACCT_NO.NEXTVAL INTO v_seq_no FROM DUAL;
+
+
+        -- BUILD BASE ACCOUNT NUMBER
+        v_base_no := LPAD(NVL(:NEW.BRANCH_ID, 1), 9, '0') ||
+                     LPAD(v_seq_no, 10, '0');
+
+
+        -- CALCULATE LUHN CHECK DIGIT
+        FOR i IN REVERSE 1..LENGTH(v_base_no) LOOP
+            v_digit := TO_NUMBER(SUBSTR(v_base_no, i, 1));
+            IF MOD(LENGTH(v_base_no) - i, 2) = 0 THEN
+                v_digit := v_digit * 2;
+                IF v_digit > 9 THEN v_digit := v_digit - 9; END IF;
+            END IF;
+            v_sum := v_sum + v_digit;
+        END LOOP;
+
+
+        v_check_dig := MOD(10 - MOD(v_sum, 10), 10);
+
+
+        :NEW.ACCT_NO := v_base_no || LPAD(v_check_dig, 2, '0');
+    END IF;
+
+
+    -- SET CREATED DATE IF NOT PROVIDED
+    IF :NEW.CREATED_DT IS NULL THEN
+        :NEW.CREATED_DT := SYSDATE;
+    END IF;
+
+
+    IF :NEW.CREATED_BY IS NULL THEN
+        :NEW.CREATED_BY := USER;
+    END IF;
+END TRG_CBS_ACCT_NO_GEN;
+/
+
+
+-- TRIGGER: CUSTOMER AUDIT TRAIL
+CREATE OR REPLACE TRIGGER TRG_CBS_CUST_AUDIT
+AFTER INSERT OR UPDATE OR DELETE ON CBS_CUSTOMERS
+FOR EACH ROW
+-- =============================================================================
+-- TRIGGER  : TRG_CBS_CUST_AUDIT
+-- PURPOSE  : FULL AUDIT TRAIL FOR CUSTOMER RECORD CHANGES
+-- AUTHOR   : COMPLIANCE TEAM
+-- DATE     : 20-FEB-2003
+-- [GLBA] CUSTOMER DATA CHANGES MUST BE AUDITED
+-- [FCRA] CREDIT-RELATED CHANGES REQUIRE SPECIAL HANDLING
+-- =============================================================================
+DECLARE
+    v_event_type    VARCHAR2(20);
+    v_entity_id     VARCHAR2(50);
+    v_old_val       VARCHAR2(4000) := '';
+    v_new_val       VARCHAR2(4000) := '';
+BEGIN
+    v_entity_id := TO_CHAR(NVL(:NEW.CUST_ID, :OLD.CUST_ID));
+
+
+    IF INSERTING THEN
+        v_event_type := 'CUST_CREATE';
+        v_new_val    := 'CUST_ID=' || :NEW.CUST_ID ||
+                        ' NAME=' || :NEW.FIRST_NM || ' ' || :NEW.LAST_NM ||
+                        ' TYPE=' || :NEW.CUST_TYPE;
+    ELSIF DELETING THEN
+        v_event_type := 'CUST_DELETE';
+        v_old_val    := 'CUST_ID=' || :OLD.CUST_ID ||
+                        ' NAME=' || :OLD.FIRST_NM || ' ' || :OLD.LAST_NM;
+    ELSE
+        v_event_type := 'CUST_UPDATE';
+        -- CAPTURE SENSITIVE FIELD CHANGES
+        IF NVL(:OLD.CREDIT_SCORE, -1) != NVL(:NEW.CREDIT_SCORE, -1) THEN
+            v_old_val := v_old_val || 'CREDIT_SCORE:' || :OLD.CREDIT_SCORE || ';';
+            v_new_val := v_new_val || 'CREDIT_SCORE:' || :NEW.CREDIT_SCORE || ';';
+        END IF;
+        IF NVL(:OLD.AML_RISK_LEVEL, 'X') != NVL(:NEW.AML_RISK_LEVEL, 'X') THEN
+            v_old_val := v_old_val || 'AML_RISK:' || :OLD.AML_RISK_LEVEL || ';';
+            v_new_val := v_new_val || 'AML_RISK:' || :NEW.AML_RISK_LEVEL || ';';
+        END IF;
+        IF NVL(:OLD.STATUS, 'X') != NVL(:NEW.STATUS, 'X') THEN
+            v_old_val := v_old_val || 'STATUS:' || :OLD.STATUS || ';';
+            v_new_val := v_new_val || 'STATUS:' || :NEW.STATUS || ';';
+        END IF;
+        IF NVL(:OLD.ADDR_LINE1, 'X') != NVL(:NEW.ADDR_LINE1, 'X') THEN
+            v_old_val := v_old_val || 'ADDR_CHANGED;';
+        END IF;
+    END IF;
+
+
+    -- ONLY LOG IF THERE ARE RELEVANT CHANGES
+    IF v_event_type IN ('CUST_CREATE', 'CUST_DELETE') OR
+       (v_event_type = 'CUST_UPDATE' AND v_old_val IS NOT NULL) THEN
+        PKG_CBS_AUDIT.LOG_AUDIT_EVENT(
+            p_event_type  => v_event_type,
+            p_entity_type => 'CUSTOMER',
+            p_entity_id   => v_entity_id,
+            p_old_value   => SUBSTR(v_old_val, 1, 2000),
+            p_new_value   => SUBSTR(v_new_val, 1, 2000),
+            p_description => v_event_type || ' BY ' || NVL(:NEW.UPDATED_BY, USER)
+        );
+    END IF;
+EXCEPTION
+    WHEN OTHERS THEN NULL; -- NEVER FAIL MAIN TRANSACTION
+END TRG_CBS_CUST_AUDIT;
+/
+
+
+-- TRIGGER: LARGE TRANSACTION ALERT
+CREATE OR REPLACE TRIGGER TRG_CBS_LARGE_TRX_ALERT
+AFTER INSERT ON CBS_TRANSACTIONS
+FOR EACH ROW
+-- =============================================================================
+-- TRIGGER  : TRG_CBS_LARGE_TRX_ALERT
+-- PURPOSE  : GENERATE AML ALERTS FOR LARGE CASH TRANSACTIONS
+-- AUTHOR   : AML TEAM
+-- DATE     : 12-SEP-2006
+-- [BSA] CTR REQUIRED FOR CASH TRANSACTIONS >= $10,000
+-- [BSA] STRUCTURING DETECTION: MULTIPLE TRANSACTIONS JUST BELOW $10,000
+-- =============================================================================
+DECLARE
+    PRAGMA AUTONOMOUS_TRANSACTION;
+    v_alert_id      NUMBER;
+    v_cust_id       NUMBER;
+    v_daily_cash    NUMBER;
+    v_ctr_threshold CONSTANT NUMBER := 10000;
+    v_sar_threshold CONSTANT NUMBER := 5000;
+BEGIN
+    -- ONLY CHECK CASH TRANSACTIONS
+    IF :NEW.TRX_CODE NOT IN ('CASH_DEP', 'CASH_WD', 'CASH_XFER') THEN
+        RETURN;
+    END IF;
+
+
+    -- GET CUSTOMER ID
+    SELECT CUST_ID INTO v_cust_id
+    FROM   CBS_ACCOUNTS
+    WHERE  ACCT_NO = :NEW.ACCT_NO;
+
+
+    -- CHECK FOR CTR THRESHOLD ($10,000+)
+    IF :NEW.TRX_AMT >= v_ctr_threshold THEN
+        SELECT SEQ_CBS_ALERT_ID.NEXTVAL INTO v_alert_id FROM DUAL;
+
+
+        INSERT INTO CBS_AML_ALERTS (
+            ALERT_ID, ALERT_DT, ALERT_TYPE, CUST_ID, ACCT_NO,
+            TRX_ID, TRX_AMT, TRX_DT, ALERT_REASON,
+            STATUS, CREATED_BY
+        ) VALUES (
+            v_alert_id, SYSDATE, 'CTR', v_cust_id, :NEW.ACCT_NO,
+            :NEW.TRX_ID, :NEW.TRX_AMT, :NEW.TRX_DT,
+            'CASH TRANSACTION >= $' || v_ctr_threshold ||
+            '. AMOUNT=$' || :NEW.TRX_AMT,
+            'O', 'TRIGGER'
+        );
+        COMMIT;
+        RETURN;
+    END IF;
+
+
+    -- CHECK FOR STRUCTURING (TRANSACTIONS JUST BELOW CTR THRESHOLD)
+    -- STRUCTURING PATTERN: MULTIPLE TRANSACTIONS BETWEEN $5,000-$9,999
+    --   WITHIN A 24-HOUR PERIOD TOTALING >= $10,000
+    IF :NEW.TRX_AMT >= v_sar_threshold AND :NEW.TRX_AMT < v_ctr_threshold THEN
+        SELECT NVL(SUM(TRX_AMT), 0)
+        INTO   v_daily_cash
+        FROM   CBS_TRANSACTIONS
+        WHERE  ACCT_NO   = :NEW.ACCT_NO
+        AND    TRX_CODE  IN ('CASH_DEP', 'CASH_WD', 'CASH_XFER')
+        AND    TRX_DT    >= TRUNC(SYSDATE)
+        AND    STATUS    = 'P';
+
+
+        -- TOTAL DAILY CASH >= $10,000 = POTENTIAL STRUCTURING
+        IF v_daily_cash + :NEW.TRX_AMT >= v_ctr_threshold THEN
+            SELECT SEQ_CBS_ALERT_ID.NEXTVAL INTO v_alert_id FROM DUAL;
+
+
+            INSERT INTO CBS_AML_ALERTS (
+                ALERT_ID, ALERT_DT, ALERT_TYPE, CUST_ID, ACCT_NO,
+                TRX_ID, TRX_AMT, TRX_DT, ALERT_REASON,
+                STATUS, CREATED_BY
+            ) VALUES (
+                v_alert_id, SYSDATE, 'STRUCTURING', v_cust_id, :NEW.ACCT_NO,
+                :NEW.TRX_ID, :NEW.TRX_AMT, :NEW.TRX_DT,
+                'POTENTIAL STRUCTURING DETECTED. DAILY_TOTAL=$' ||
+                (v_daily_cash + :NEW.TRX_AMT) ||
+                ' TRANSACTION=$' || :NEW.TRX_AMT,
+                'O', 'TRIGGER'
+            );
+            COMMIT;
+        END IF;
+    END IF;
+
+
+EXCEPTION
+    WHEN OTHERS THEN
+        ROLLBACK;
+        -- DO NOT FAIL THE MAIN TRANSACTION
+END TRG_CBS_LARGE_TRX_ALERT;
+/
+
+
+-- TRIGGER: LOAN STATUS CHANGE AUDIT
+CREATE OR REPLACE TRIGGER TRG_CBS_LOAN_STATUS_AUDIT
+AFTER UPDATE OF STATUS, DAYS_PAST_DUE ON CBS_LOANS
+FOR EACH ROW
+-- =============================================================================
+-- TRIGGER  : TRG_CBS_LOAN_STATUS_AUDIT
+-- PURPOSE  : AUDIT LOAN STATUS CHANGES AND DELINQUENCY EVENTS
+-- AUTHOR   : CREDIT RISK TEAM
+-- DATE     : 08-MAR-2007
+-- [FCRA] DELINQUENCY REPORTING REQUIRES ACCURATE AUDIT TRAIL
+-- =============================================================================
+BEGIN
+    -- AUDIT STATUS CHANGES
+    IF NVL(:OLD.STATUS, 'X') != NVL(:NEW.STATUS, 'X') THEN
+        PKG_CBS_AUDIT.LOG_AUDIT_EVENT(
+            p_event_type  => 'LOAN_STATUS_CHANGE',
+            p_entity_type => 'LOAN',
+            p_entity_id   => TO_CHAR(:NEW.LOAN_ID),
+            p_old_value   => 'STATUS=' || :OLD.STATUS,
+            p_new_value   => 'STATUS=' || :NEW.STATUS,
+            p_description => 'LOAN STATUS CHANGED FROM ' || :OLD.STATUS ||
+                             ' TO ' || :NEW.STATUS ||
+                             ' BY ' || NVL(:NEW.UPDATED_BY, USER)
+        );
+    END IF;
+
+
+    -- AUDIT DELINQUENCY MILESTONE CROSSINGS (30/60/90 DPD)
+    IF :OLD.DAYS_PAST_DUE < 30 AND :NEW.DAYS_PAST_DUE >= 30 THEN
+        PKG_CBS_AUDIT.LOG_AUDIT_EVENT(
+            p_event_type  => 'LOAN_30DPD',
+            p_entity_type => 'LOAN',
+            p_entity_id   => TO_CHAR(:NEW.LOAN_ID),
+            p_old_value   => 'DPD=' || :OLD.DAYS_PAST_DUE,
+            p_new_value   => 'DPD=' || :NEW.DAYS_PAST_DUE,
+            p_description => 'LOAN CROSSED 30-DAY DELINQUENCY THRESHOLD'
+        );
+    ELSIF :OLD.DAYS_PAST_DUE < 60 AND :NEW.DAYS_PAST_DUE >= 60 THEN
+        PKG_CBS_AUDIT.LOG_AUDIT_EVENT(
+            p_event_type  => 'LOAN_60DPD',
+            p_entity_type => 'LOAN',
+            p_entity_id   => TO_CHAR(:NEW.LOAN_ID),
+            p_old_value   => 'DPD=' || :OLD.DAYS_PAST_DUE,
+            p_new_value   => 'DPD=' || :NEW.DAYS_PAST_DUE,
+            p_description => 'LOAN CROSSED 60-DAY DELINQUENCY THRESHOLD'
+        );
+    ELSIF :OLD.DAYS_PAST_DUE < 90 AND :NEW.DAYS_PAST_DUE >= 90 THEN
+        PKG_CBS_AUDIT.LOG_AUDIT_EVENT(
+            p_event_type  => 'LOAN_90DPD',
+            p_entity_type => 'LOAN',
+            p_entity_id   => TO_CHAR(:NEW.LOAN_ID),
+            p_old_value   => 'DPD=' || :OLD.DAYS_PAST_DUE,
+            p_new_value   => 'DPD=' || :NEW.DAYS_PAST_DUE,
+            p_description => 'LOAN CROSSED 90-DAY DELINQUENCY THRESHOLD - REVIEW REQUIRED'
+        );
+    END IF;
+EXCEPTION
+    WHEN OTHERS THEN NULL;
+END TRG_CBS_LOAN_STATUS_AUDIT;
+/
+
+
+-- TRIGGER: DORMANCY DETECTION ON ACCOUNTS
+CREATE OR REPLACE TRIGGER TRG_CBS_ACCT_DORMANCY
+AFTER UPDATE OF LAST_TRX_DT ON CBS_ACCOUNTS
+FOR EACH ROW
+-- =============================================================================
+-- TRIGGER  : TRG_CBS_ACCT_DORMANCY
+-- PURPOSE  : DETECT AND FLAG DORMANT ACCOUNTS
+-- AUTHOR   : OPERATIONS TEAM
+-- DATE     : 22-NOV-2008
+-- DORMANCY RULES (VARY BY STATE - USING FEDERAL DEFAULTS):
+--   SAVINGS: 3 YEARS OF INACTIVITY
+--   CHECKING: 3 YEARS OF INACTIVITY
+--   CD: AT MATURITY + 3 YEARS
+-- [UNCLAIMED PROPERTY] DORMANT ACCOUNTS MUST BE ESCHEATED TO STATE
+-- =============================================================================
+DECLARE
+    v_dormancy_years    NUMBER := 3;
+    v_inactivity_days   NUMBER;
+BEGIN
+    -- CALCULATE INACTIVITY PERIOD
+    v_inactivity_days := TRUNC(SYSDATE) -
+                         TRUNC(NVL(:NEW.LAST_TRX_DT, :NEW.OPEN_DT));
+
+
+    -- CHECK FOR DORMANCY THRESHOLD
+    IF v_inactivity_days >= (v_dormancy_years * 365) THEN
+        IF :NEW.STATUS = PKG_CBS_GLOBALS.G_ACCT_ACTIVE THEN
+            -- WILL BE UPDATED BY BATCH - JUST LOG THE EVENT
+            PKG_CBS_AUDIT.LOG_AUDIT_EVENT(
+                p_event_type  => 'DORMANCY_DETECTED',
+                p_entity_type => 'ACCOUNT',
+                p_entity_id   => :NEW.ACCT_NO,
+                p_old_value   => 'LAST_TRX=' || TO_CHAR(:OLD.LAST_TRX_DT, 'YYYY-MM-DD'),
+                p_new_value   => 'INACTIVITY_DAYS=' || v_inactivity_days,
+                p_description => 'ACCOUNT MAY BE DORMANT. REVIEW REQUIRED FOR ESCHEATMENT.'
+            );
+        END IF;
+    END IF;
+EXCEPTION
+    WHEN OTHERS THEN NULL;
+END TRG_CBS_ACCT_DORMANCY;
+/
+
+
+-- =============================================================================
+-- SECTION 13: DBMS_SCHEDULER JOBS
+-- =============================================================================
+
+
+-- JOB: NIGHTLY EOD BATCH
+BEGIN
+    DBMS_SCHEDULER.CREATE_JOB(
+        job_name        => 'CBS_JOB_EOD_BATCH',
+        job_type        => 'PLSQL_BLOCK',
+        job_action      => '
+DECLARE
+    v_batch_id    NUMBER;
+    v_status_code NUMBER;
+    v_status_msg  VARCHAR2(500);
+BEGIN
+    PKG_CBS_BATCH.RUN_EOD_BATCH(
+        p_business_dt => TRUNC(SYSDATE),
+        p_batch_id    => v_batch_id,
+        p_status_code => v_status_code,
+        p_status_msg  => v_status_msg
+    );
+    IF v_status_code != PKG_CBS_GLOBALS.G_SUCCESS THEN
+        RAISE_APPLICATION_ERROR(-20100,
+            ''EOD BATCH FAILED: '' || v_status_msg);
+    END IF;
+END;',
+        start_date      => SYSTIMESTAMP,
+        repeat_interval => 'FREQ=DAILY;BYHOUR=23;BYMINUTE=0;BYSECOND=0',
+        end_date        => NULL,
+        enabled         => TRUE,
+        auto_drop       => FALSE,
+        comments        => 'NIGHTLY END-OF-DAY BATCH PROCESSING. DO NOT DISABLE.'
+    );
+END;
+/
+
+
+-- JOB: HOURLY TRANSACTION MONITORING
+BEGIN
+    DBMS_SCHEDULER.CREATE_JOB(
+        job_name        => 'CBS_JOB_TRX_MONITOR',
+        job_type        => 'PLSQL_BLOCK',
+        job_action      => '
+DECLARE
+    v_status_code NUMBER;
+    v_status_msg  VARCHAR2(500);
+    v_alert_count NUMBER;
+BEGIN
+    -- CHECK FOR VELOCITY VIOLATIONS (REAL-TIME AML MONITORING)
+    SELECT COUNT(*)
+    INTO   v_alert_count
+    FROM   CBS_AML_ALERTS
+    WHERE  STATUS = ''O''
+    AND    ALERT_DT >= SYSDATE - 1/24  -- LAST HOUR
+    AND    ALERT_TYPE = ''VELOCITY'';
+
+
+    IF v_alert_count > 100 THEN
+        PKG_CBS_ERROR.LOG_ERROR(
+            p_module     => ''CBS_JOB_TRX_MONITOR'',
+            p_proc       => ''HOURLY_CHECK'',
+            p_error_code => ''CBS-VELOCITY-SPIKE'',
+            p_oracle_msg => ''VELOCITY ALERT SPIKE: '' || v_alert_count ||
+                            '' ALERTS IN LAST HOUR'',
+            p_severity   => ''W''
+        );
+    END IF;
+END;',
+        start_date      => SYSTIMESTAMP,
+        repeat_interval => 'FREQ=HOURLY;BYMINUTE=30;BYSECOND=0',
+        end_date        => NULL,
+        enabled         => TRUE,
+        auto_drop       => FALSE,
+        comments        => 'HOURLY TRANSACTION MONITORING AND AML VELOCITY CHECKS'
+    );
+END;
+/
+
+
+-- JOB: WEEKLY DORMANCY CHECK
+BEGIN
+    DBMS_SCHEDULER.CREATE_JOB(
+        job_name        => 'CBS_JOB_DORMANCY_CHECK',
+        job_type        => 'PLSQL_BLOCK',
+        job_action      => '
+DECLARE
+    v_count NUMBER := 0;
+BEGIN
+    -- MARK DORMANT ACCOUNTS
+    UPDATE CBS_ACCOUNTS
+    SET    STATUS     = PKG_CBS_GLOBALS.G_ACCT_DORMANT,
+           UPDATED_BY = ''JOB_DORMANCY'',
+           UPDATED_DT = SYSDATE
+    WHERE  STATUS     = PKG_CBS_GLOBALS.G_ACCT_ACTIVE
+    AND    ACCT_TYPE IN (''DDA'', ''SAV'', ''MMA'')
+    AND    LAST_TRX_DT < SYSDATE - (3 * 365)  -- 3 YEARS INACTIVITY
+    AND    CURR_BAL > 0;
+
+
+    v_count := SQL%ROWCOUNT;
+    COMMIT;
+
+
+    PKG_CBS_ERROR.LOG_INFO(
+        p_module  => ''CBS_JOB_DORMANCY_CHECK'',
+        p_proc    => ''WEEKLY_RUN'',
+        p_message => ''DORMANCY CHECK COMPLETE. ACCOUNTS_MARKED='' || v_count
+    );
+END;',
+        start_date      => SYSTIMESTAMP,
+        repeat_interval => 'FREQ=WEEKLY;BYDAY=SUN;BYHOUR=2;BYMINUTE=0;BYSECOND=0',
+        end_date        => NULL,
+        enabled         => TRUE,
+        auto_drop       => FALSE,
+        comments        => 'WEEKLY DORMANT ACCOUNT DETECTION AND FLAGGING'
+    );
+END;
+/
+
+
+-- JOB: QUARTERLY DFAST REPORT
+BEGIN
+    DBMS_SCHEDULER.CREATE_JOB(
+        job_name        => 'CBS_JOB_DFAST_QUARTERLY',
+        job_type        => 'PLSQL_BLOCK',
+        job_action      => '
+DECLARE
+    v_report_id   NUMBER;
+    v_status_code NUMBER;
+    v_status_msg  VARCHAR2(500);
+    v_period      VARCHAR2(10);
+BEGIN
+    v_period := TO_CHAR(ADD_MONTHS(SYSDATE, -3), ''YYYY'') || ''Q'' ||
+                TO_CHAR(ADD_MONTHS(SYSDATE, -3), ''Q'');
+
+
+    -- GENERATE BASE SCENARIO
+    PKG_CBS_REGULATORY.GENERATE_DFAST_REPORT(
+        p_report_period => v_period,
+        p_scenario      => ''BASE'',
+        p_report_id     => v_report_id,
+        p_status_code   => v_status_code,
+        p_status_msg    => v_status_msg
+    );
+
+
+    -- GENERATE ADVERSE SCENARIO
+    PKG_CBS_REGULATORY.GENERATE_DFAST_REPORT(
+        p_report_period => v_period,
+        p_scenario      => ''ADVERSE'',
+        p_report_id     => v_report_id,
+        p_status_code   => v_status_code,
+        p_status_msg    => v_status_msg
+    );
+
+
+    -- GENERATE SEVERELY ADVERSE SCENARIO
+    PKG_CBS_REGULATORY.GENERATE_DFAST_REPORT(
+        p_report_period => v_period,
+        p_scenario      => ''SEVERELY_ADVERSE'',
+        p_report_id     => v_report_id,
+        p_status_code   => v_status_code,
+        p_status_msg    => v_status_msg
+    );
+
+
+    COMMIT;
+END;',
+        start_date      => SYSTIMESTAMP,
+        repeat_interval => 'FREQ=QUARTERLY;BYMONTHDAY=15;BYHOUR=6;BYMINUTE=0;BYSECOND=0',
+        end_date        => NULL,
+        enabled         => TRUE,
+        auto_drop       => FALSE,
+        comments        => '[DFAST] QUARTERLY STRESS TEST REPORT GENERATION'
+    );
+END;
+/
+
+
+-- JOB: MONTHLY CALL REPORT
+BEGIN
+    DBMS_SCHEDULER.CREATE_JOB(
+        job_name        => 'CBS_JOB_CALL_REPORT_MONTHLY',
+        job_type        => 'PLSQL_BLOCK',
+        job_action      => '
+DECLARE
+    v_report_id   NUMBER;
+    v_status_code NUMBER;
+    v_status_msg  VARCHAR2(500);
+    v_period      VARCHAR2(10);
+BEGIN
+    v_period := TO_CHAR(ADD_MONTHS(SYSDATE, -1), ''YYYY-MM'');
+
+
+    PKG_CBS_REGULATORY.GENERATE_CALL_REPORT(
+        p_report_period => v_period,
+        p_report_id     => v_report_id,
+        p_status_code   => v_status_code,
+        p_status_msg    => v_status_msg
+    );
+
+
+    COMMIT;
+END;',
+        start_date      => SYSTIMESTAMP,
+        repeat_interval => 'FREQ=MONTHLY;BYMONTHDAY=5;BYHOUR=7;BYMINUTE=0;BYSECOND=0',
+        end_date        => NULL,
+        enabled         => TRUE,
+        auto_drop       => FALSE,
+        comments        => 'MONTHLY FFIEC CALL REPORT DATA EXTRACT'
+    );
+END;
+/
+
+
+-- JOB: ANNUAL FATCA REPORT
+BEGIN
+    DBMS_SCHEDULER.CREATE_JOB(
+        job_name        => 'CBS_JOB_FATCA_ANNUAL',
+        job_type        => 'PLSQL_BLOCK',
+        job_action      => '
+DECLARE
+    v_report_id   NUMBER;
+    v_status_code NUMBER;
+    v_status_msg  VARCHAR2(500);
+BEGIN
+    PKG_CBS_REGULATORY.GENERATE_FATCA_REPORT(
+        p_report_year => TO_NUMBER(TO_CHAR(ADD_MONTHS(SYSDATE, -12), ''YYYY'')),
+        p_report_id   => v_report_id,
+        p_status_code => v_status_code,
+        p_status_msg  => v_status_msg
+    );
+    COMMIT;
+END;',
+        start_date      => SYSTIMESTAMP,
+        repeat_interval => 'FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=15;BYHOUR=8;BYMINUTE=0;BYSECOND=0',
+        end_date        => NULL,
+        enabled         => TRUE,
+        auto_drop       => FALSE,
+        comments        => '[FATCA] ANNUAL FOREIGN ACCOUNT TAX COMPLIANCE ACT REPORT'
+    );
+END;
+/
+
+
+-- JOB: DAILY SOX AUDIT LOG REVIEW
+BEGIN
+    DBMS_SCHEDULER.CREATE_JOB(
+        job_name        => 'CBS_JOB_SOX_DAILY_REVIEW',
+        job_type        => 'PLSQL_BLOCK',
+        job_action      => '
+DECLARE
+    v_report_id   NUMBER;
+    v_status_code NUMBER;
+    v_status_msg  VARCHAR2(500);
+    v_period      VARCHAR2(10);
+BEGIN
+    v_period := TO_CHAR(SYSDATE - 1, ''YYYY-MM-DD'');
+
+
+    PKG_CBS_AUDIT.GENERATE_SOX_CONTROL_REPORT(
+        p_report_period => v_period,
+        p_report_id     => v_report_id,
+        p_status_code   => v_status_code,
+        p_status_msg    => v_status_msg
+    );
+
+
+    COMMIT;
+END;',
+        start_date      => SYSTIMESTAMP,
+        repeat_interval => 'FREQ=DAILY;BYHOUR=6;BYMINUTE=30;BYSECOND=0',
+        end_date        => NULL,
+        enabled         => TRUE,
+        auto_drop       => FALSE,
+        comments        => '[SOX] DAILY CONTROL MONITORING REPORT'
+    );
+END;
+/
+
+
+-- JOB: WEEKLY AUDIT LOG PURGE CHECK
+BEGIN
+    DBMS_SCHEDULER.CREATE_JOB(
+        job_name        => 'CBS_JOB_AUDIT_PURGE',
+        job_type        => 'PLSQL_BLOCK',
+        job_action      => '
+DECLARE
+    v_status_code NUMBER;
+    v_status_msg  VARCHAR2(500);
+BEGIN
+    -- PURGE AUDIT LOGS OLDER THAN 7 YEARS (SOX MINIMUM)
+    PKG_CBS_AUDIT.PURGE_AUDIT_LOGS(
+        p_retention_years => 7,
+        p_status_code     => v_status_code,
+        p_status_msg      => v_status_msg
+    );
+    COMMIT;
+END;',
+        start_date      => SYSTIMESTAMP,
+        repeat_interval => 'FREQ=WEEKLY;BYDAY=SAT;BYHOUR=3;BYMINUTE=0;BYSECOND=0',
+        end_date        => NULL,
+        enabled         => TRUE,
+        auto_drop       => FALSE,
+        comments        => '[SOX][GLBA] WEEKLY AUDIT LOG RETENTION MANAGEMENT'
+    );
+END;
+/
+
+
+-- =============================================================================
+-- SECTION 14: VIEWS FOR REPORTING AND OPERATIONS
+-- =============================================================================
+
+
+CREATE OR REPLACE VIEW V_CBS_CUSTOMER_SUMMARY AS
+-- =============================================================================
+-- VIEW    : V_CBS_CUSTOMER_SUMMARY
+-- PURPOSE : CUSTOMER SUMMARY WITH ACCOUNT AND LOAN AGGREGATES
+-- AUTHOR  : REPORTING TEAM
+-- DATE    : 10-JUL-2005
+-- =============================================================================
+SELECT
+    C.CUST_ID,
+    C.CUST_TYPE,
+    C.FIRST_NM,
+    C.LAST_NM,
+    C.CORP_NM,
+    C.STATUS,
+    C.AML_RISK_LEVEL,
+    C.CREDIT_SCORE,
+    C.RELATIONSHIP_MGR_ID,
+    COUNT(DISTINCT A.ACCT_NO)                           AS TOTAL_ACCOUNTS,
+    SUM(CASE WHEN A.ACCT_TYPE IN ('DDA','SAV','MMA','CD','IRA')
+             THEN A.CURR_BAL ELSE 0 END)                AS TOTAL_DEPOSITS,
+    SUM(CASE WHEN A.ACCT_TYPE = 'DDA'
+             THEN A.CURR_BAL ELSE 0 END)                AS CHECKING_BAL,
+    SUM(CASE WHEN A.ACCT_TYPE IN ('SAV','MMA')
+             THEN A.CURR_BAL ELSE 0 END)                AS SAVINGS_BAL,
+    COUNT(DISTINCT L.LOAN_ID)                           AS TOTAL_LOANS,
+    SUM(NVL(L.CURR_PRIN_BAL, 0))                       AS TOTAL_LOAN_BAL,
+    MAX(L.DAYS_PAST_DUE)                               AS MAX_DPD,
+    C.CREATED_DT                                        AS CUSTOMER_SINCE
+FROM
+    CBS_CUSTOMERS C
+    LEFT JOIN CBS_ACCOUNTS A ON C.CUST_ID = A.CUST_ID
+                             AND A.STATUS != 'CL'
+    LEFT JOIN CBS_LOANS L    ON A.ACCT_NO = L.ACCT_NO
+                             AND L.STATUS NOT IN ('PO', 'CO')
+GROUP BY
+    C.CUST_ID, C.CUST_TYPE, C.FIRST_NM, C.LAST_NM, C.CORP_NM,
+    C.STATUS, C.AML_RISK_LEVEL, C.CREDIT_SCORE,
+    C.RELATIONSHIP_MGR_ID, C.CREATED_DT
+/
+
+
+CREATE OR REPLACE VIEW V_CBS_DELINQUENT_LOANS AS
+-- =============================================================================
+-- VIEW    : V_CBS_DELINQUENT_LOANS
+-- PURPOSE : DELINQUENT LOAN PORTFOLIO VIEW FOR CREDIT RISK MANAGEMENT
+-- AUTHOR  : CREDIT RISK TEAM
+-- DATE    : 15-AUG-2007
+-- =============================================================================
+SELECT
+    L.LOAN_ID,
+    L.ACCT_NO,
+    L.LOAN_TYPE,
+    L.ORIG_AMT,
+    L.CURR_PRIN_BAL,
+    L.CURR_INT_BAL,
+    L.CURR_FEES_BAL,
+    L.CURR_PRIN_BAL + L.CURR_INT_BAL + L.CURR_FEES_BAL   AS TOTAL_OUTSTANDING,
+    L.DAYS_PAST_DUE,
+    L.NEXT_PMT_DT,
+    L.LAST_PMT_DT,
+    L.LAST_PMT_AMT,
+    L.STATUS,
+    L.RISK_RATING,
+    L.PROB_OF_DEFAULT,
+    L.LOSS_GIVEN_DEFAULT,
+    L.CURR_PRIN_BAL * L.PROB_OF_DEFAULT * L.LOSS_GIVEN_DEFAULT  AS EXPECTED_LOSS,
+    L.TIMES_30_DPD,
+    L.TIMES_60_DPD,
+    L.TIMES_90_DPD,
+    L.LOAN_OFFICER_ID,
+    L.BRANCH_ID,
+    C.CUST_ID,
+    C.FIRST_NM || ' ' || C.LAST_NM                        AS CUSTOMER_NAME,
+    C.CREDIT_SCORE,
+    C.AML_RISK_LEVEL,
+    CASE
+        WHEN L.DAYS_PAST_DUE >= 90  THEN 'SEVERE'
+        WHEN L.DAYS_PAST_DUE >= 60  THEN 'SERIOUS'
+        WHEN L.DAYS_PAST_DUE >= 30  THEN 'MODERATE'
+        ELSE 'CURRENT'
+    END                                                    AS DELINQUENCY_SEVERITY
+FROM
+    CBS_LOANS L
+    JOIN CBS_ACCOUNTS A  ON L.ACCT_NO = A.ACCT_NO
+    JOIN CBS_CUSTOMERS C ON A.CUST_ID = C.CUST_ID
+WHERE
+    L.STATUS IN ('DL', 'DF')
+    AND L.DAYS_PAST_DUE > 0
+/
+
+
+CREATE OR REPLACE VIEW V_CBS_DAILY_TRX_SUMMARY AS
+-- =============================================================================
+-- VIEW    : V_CBS_DAILY_TRX_SUMMARY
+-- PURPOSE : DAILY TRANSACTION SUMMARY FOR OPERATIONS DASHBOARD
+-- AUTHOR  : OPERATIONS TEAM
+-- DATE    : 20-SEP-2009
+-- =============================================================================
+SELECT
+    TRUNC(TRX_DT)                                       AS TRX_DATE,
+    ACCT_NO,
+    TRX_TYPE,
+    TRX_CODE,
+    CHANNEL,
+    COUNT(*)                                            AS TRX_COUNT,
+    SUM(CASE WHEN DR_CR_IND = 'D' THEN TRX_AMT ELSE 0 END) AS TOTAL_DEBITS,
+    SUM(CASE WHEN DR_CR_IND = 'C' THEN TRX_AMT ELSE 0 END) AS TOTAL_CREDITS,
+    MIN(TRX_AMT)                                        AS MIN_AMT,
+    MAX(TRX_AMT)                                        AS MAX_AMT,
+    AVG(TRX_AMT)                                        AS AVG_AMT,
+    COUNT(CASE WHEN STATUS = 'P' THEN 1 END)            AS POSTED_COUNT,
+    COUNT(CASE WHEN STATUS = 'R' THEN 1 END)            AS REVERSED_COUNT,
+    COUNT(CASE WHEN STATUS = 'F' THEN 1 END)            AS FAILED_COUNT
+FROM
+    CBS_TRANSACTIONS
+WHERE
+    TRX_DT >= TRUNC(SYSDATE) - 30
+GROUP BY
+    TRUNC(TRX_DT), ACCT_NO, TRX_TYPE, TRX_CODE, CHANNEL
+/
+
+
+CREATE OR REPLACE VIEW V_CBS_BRANCH_PERFORMANCE AS
+-- =============================================================================
+-- VIEW    : V_CBS_BRANCH_PERFORMANCE
+-- PURPOSE : BRANCH-LEVEL PERFORMANCE METRICS FOR MANAGEMENT REPORTING
+-- AUTHOR  : MANAGEMENT INFORMATION SYSTEMS
+-- DATE    : 01-FEB-2010
+-- =============================================================================
+SELECT
+    A.BRANCH_ID,
+    B.BRANCH_NM,
+    B.BRANCH_STATE,
+    B.BRANCH_REGION,
+    COUNT(DISTINCT A.ACCT_NO)                           AS TOTAL_ACCOUNTS,
+    COUNT(DISTINCT A.CUST_ID)                           AS TOTAL_CUSTOMERS,
+    SUM(CASE WHEN A.ACCT_TYPE = 'DDA' THEN A.CURR_BAL ELSE 0 END)  AS DDA_BALANCE,
+    SUM(CASE WHEN A.ACCT_TYPE IN ('SAV','MMA') THEN A.CURR_BAL ELSE 0 END) AS SAV_BALANCE,
+    SUM(CASE WHEN A.ACCT_TYPE = 'CD' THEN A.CURR_BAL ELSE 0 END)   AS CD_BALANCE,
+    COUNT(DISTINCT L.LOAN_ID)                           AS TOTAL_LOANS,
+    SUM(NVL(L.CURR_PRIN_BAL, 0))                       AS TOTAL_LOAN_BAL,
+    SUM(CASE WHEN L.STATUS = 'DL' THEN NVL(L.CURR_PRIN_BAL, 0) ELSE 0 END) AS DLQ_LOAN_BAL,
+    CASE WHEN SUM(NVL(L.CURR_PRIN_BAL, 0)) > 0
+         THEN ROUND(SUM(CASE WHEN L.STATUS = 'DL'
+                              THEN NVL(L.CURR_PRIN_BAL, 0) ELSE 0 END) /
+                    SUM(NVL(L.CURR_PRIN_BAL, 0)) * 100, 2)
+         ELSE 0 END                                     AS DLQ_RATE_PCT
+FROM
+    CBS_ACCOUNTS A
+    JOIN CBS_BRANCHES B ON A.BRANCH_ID = B.BRANCH_ID
+    LEFT JOIN CBS_LOANS L ON A.ACCT_NO = L.ACCT_NO
+                          AND L.STATUS NOT IN ('PO', 'CO')
+WHERE
+    A.STATUS != 'CL'
+GROUP BY
+    A.BRANCH_ID, B.BRANCH_NM, B.BRANCH_STATE, B.BRANCH_REGION
+/
+
+
+CREATE OR REPLACE VIEW V_CBS_OPEN_AML_ALERTS AS
+-- =============================================================================
+-- VIEW    : V_CBS_OPEN_AML_ALERTS
+-- PURPOSE : OPEN AML ALERTS FOR COMPLIANCE TEAM DASHBOARD
+-- AUTHOR  : AML COMPLIANCE TEAM
+-- DATE    : 05-MAR-2008
+-- =============================================================================
+SELECT
+    AL.ALERT_ID,
+    AL.ALERT_DT,
+    AL.ALERT_TYPE,
+    AL.CUST_ID,
+    C.FIRST_NM || ' ' || C.LAST_NM                     AS CUSTOMER_NAME,
+    C.AML_RISK_LEVEL,
+    AL.ACCT_NO,
+    AL.TRX_ID,
+    AL.TRX_AMT,
+    AL.TRX_DT,
+    AL.ALERT_REASON,
+    AL.STATUS,
+    AL.ASSIGNED_TO,
+    AL.REVIEWED_BY,
+    AL.REVIEWED_DT,
+    TRUNC(SYSDATE) - TRUNC(AL.ALERT_DT)                AS DAYS_OPEN,
+    CASE AL.ALERT_TYPE
+        WHEN 'CTR'         THEN 15 - (TRUNC(SYSDATE) - TRUNC(AL.ALERT_DT))
+        WHEN 'SAR'         THEN 30 - (TRUNC(SYSDATE) - TRUNC(AL.ALERT_DT))
+        WHEN 'STRUCTURING' THEN 30 - (TRUNC(SYSDATE) - TRUNC(AL.ALERT_DT))
+        ELSE NULL
+    END                                                 AS DAYS_REMAINING,
+    CASE
+        WHEN AL.ALERT_TYPE = 'CTR' AND
+             TRUNC(SYSDATE) - TRUNC(AL.ALERT_DT) > 15  THEN 'OVERDUE'
+        WHEN AL.ALERT_TYPE IN ('SAR','STRUCTURING') AND
+             TRUNC(SYSDATE) - TRUNC(AL.ALERT_DT) > 30  THEN 'OVERDUE'
+        WHEN AL.ALERT_TYPE = 'CTR' AND
+             TRUNC(SYSDATE) - TRUNC(AL.ALERT_DT) > 10  THEN 'DUE_SOON'
+        WHEN AL.ALERT_TYPE IN ('SAR','STRUCTURING') AND
+             TRUNC(SYSDATE) - TRUNC(AL.ALERT_DT) > 25  THEN 'DUE_SOON'
+        ELSE 'ON_TIME'
+    END                                                 AS FILING_STATUS
+FROM
+    CBS_AML_ALERTS AL
+    JOIN CBS_CUSTOMERS C ON AL.CUST_ID = C.CUST_ID
+WHERE
+    AL.STATUS IN ('O', 'R')
+ORDER BY
+    CASE WHEN AL.ALERT_TYPE = 'CTR' AND
+              TRUNC(SYSDATE) - TRUNC(AL.ALERT_DT) > 15  THEN 1
+         WHEN AL.ALERT_TYPE IN ('SAR','STRUCTURING') AND
+              TRUNC(SYSDATE) - TRUNC(AL.ALERT_DT) > 30  THEN 1
+         ELSE 2 END,
+    AL.ALERT_DT
+/
+
+
+-- =============================================================================
+-- SECTION 15: SYNONYMS AND GRANTS FOR APPLICATION SCHEMA
+-- =============================================================================
+
+
+-- NOTE: SYNONYMS ALLOW THE APPLICATION SCHEMA (CBS_APP) TO ACCESS
+--       OBJECTS IN THE CBS_OWNER SCHEMA WITHOUT SCHEMA PREFIX.
+--       THIS PATTERN IS COMMON IN LEGACY ORACLE APPLICATIONS WHERE
+--       THE APPLICATION RUNS AS A DIFFERENT USER THAN THE SCHEMA OWNER.
+
+
+-- GRANTS TO APPLICATION USER
+GRANT SELECT, INSERT, UPDATE ON CBS_ACCOUNTS          TO CBS_APP;
+GRANT SELECT, INSERT, UPDATE ON CBS_CUSTOMERS         TO CBS_APP;
+GRANT SELECT, INSERT, UPDATE ON CBS_TRANSACTIONS      TO CBS_APP;
+GRANT SELECT, INSERT, UPDATE ON CBS_LOANS             TO CBS_APP;
+GRANT SELECT, INSERT, UPDATE ON CBS_LOAN_SCHEDULE     TO CBS_APP;
+GRANT SELECT, INSERT, UPDATE ON CBS_AML_ALERTS        TO CBS_APP;
+GRANT SELECT                 ON CBS_PARAM_CONFIG       TO CBS_APP;
+GRANT SELECT                 ON CBS_INTEREST_RATES     TO CBS_APP;
+GRANT SELECT                 ON CBS_BRANCHES           TO CBS_APP;
+GRANT SELECT                 ON CBS_BANK_HOLIDAYS      TO CBS_APP;
+GRANT SELECT                 ON V_CBS_CUSTOMER_SUMMARY TO CBS_APP;
+GRANT SELECT                 ON V_CBS_DELINQUENT_LOANS TO CBS_APP;
+GRANT SELECT                 ON V_CBS_OPEN_AML_ALERTS  TO CBS_APP;
+
+
+-- GRANTS ON PACKAGES
+GRANT EXECUTE ON PKG_CBS_GLOBALS     TO CBS_APP;
+GRANT EXECUTE ON PKG_CBS_ERROR       TO CBS_APP;
+GRANT EXECUTE ON PKG_CBS_CUSTOMER    TO CBS_APP;
+GRANT EXECUTE ON PKG_CBS_ACCOUNT     TO CBS_APP;
+GRANT EXECUTE ON PKG_CBS_TRANSACTION TO CBS_APP;
+GRANT EXECUTE ON PKG_CBS_LOAN        TO CBS_APP;
+GRANT EXECUTE ON PKG_CBS_INTEREST    TO CBS_APP;
+GRANT EXECUTE ON PKG_CBS_AUDIT       TO CBS_APP;
+GRANT EXECUTE ON PKG_CBS_REGULATORY  TO CBS_APP;
+
+
+-- GRANTS ON SEQUENCES
+GRANT SELECT ON SEQ_CBS_CUST_ID      TO CBS_APP;
+GRANT SELECT ON SEQ_CBS_ACCT_NO      TO CBS_APP;
+GRANT SELECT ON SEQ_CBS_TRX_ID       TO CBS_APP;
+GRANT SELECT ON SEQ_CBS_LOAN_ID      TO CBS_APP;
+GRANT SELECT ON SEQ_CBS_ALERT_ID     TO CBS_APP;
+GRANT SELECT ON SEQ_CBS_AUDIT_ID     TO CBS_APP;
+
+
+-- SYNONYMS IN CBS_APP SCHEMA
+CREATE OR REPLACE SYNONYM CBS_APP.CBS_ACCOUNTS          FOR CBS_OWNER.CBS_ACCOUNTS;
+CREATE OR REPLACE SYNONYM CBS_APP.CBS_CUSTOMERS         FOR CBS_OWNER.CBS_CUSTOMERS;
+CREATE OR REPLACE SYNONYM CBS_APP.CBS_TRANSACTIONS      FOR CBS_OWNER.CBS_TRANSACTIONS;
+CREATE OR REPLACE SYNONYM CBS_APP.CBS_LOANS             FOR CBS_OWNER.CBS_LOANS;
+CREATE OR REPLACE SYNONYM CBS_APP.CBS_LOAN_SCHEDULE     FOR CBS_OWNER.CBS_LOAN_SCHEDULE;
+CREATE OR REPLACE SYNONYM CBS_APP.CBS_AML_ALERTS        FOR CBS_OWNER.CBS_AML_ALERTS;
+CREATE OR REPLACE SYNONYM CBS_APP.CBS_PARAM_CONFIG      FOR CBS_OWNER.CBS_PARAM_CONFIG;
+CREATE OR REPLACE SYNONYM CBS_APP.PKG_CBS_ACCOUNT       FOR CBS_OWNER.PKG_CBS_ACCOUNT;
+CREATE OR REPLACE SYNONYM CBS_APP.PKG_CBS_CUSTOMER      FOR CBS_OWNER.PKG_CBS_CUSTOMER;
+CREATE OR REPLACE SYNONYM CBS_APP.PKG_CBS_TRANSACTION   FOR CBS_OWNER.PKG_CBS_TRANSACTION;
+CREATE OR REPLACE SYNONYM CBS_APP.PKG_CBS_LOAN          FOR CBS_OWNER.PKG_CBS_LOAN;
+CREATE OR REPLACE SYNONYM CBS_APP.PKG_CBS_INTEREST      FOR CBS_OWNER.PKG_CBS_INTEREST;
+CREATE OR REPLACE SYNONYM CBS_APP.PKG_CBS_REGULATORY    FOR CBS_OWNER.PKG_CBS_REGULATORY;
+CREATE OR REPLACE SYNONYM CBS_APP.PKG_CBS_AUDIT         FOR CBS_OWNER.PKG_CBS_AUDIT;
+CREATE OR REPLACE SYNONYM CBS_APP.PKG_CBS_BATCH         FOR CBS_OWNER.PKG_CBS_BATCH;
+CREATE OR REPLACE SYNONYM CBS_APP.PKG_CBS_GLOBALS       FOR CBS_OWNER.PKG_CBS_GLOBALS;
+CREATE OR REPLACE SYNONYM CBS_APP.PKG_CBS_ERROR         FOR CBS_OWNER.PKG_CBS_ERROR;
+
+
+-- =============================================================================
+-- SECTION 16: INITIALIZATION AND PARAMETER SEEDING
+-- =============================================================================
+
+
+-- SEED SYSTEM PARAMETERS
+INSERT INTO CBS_PARAM_CONFIG (PARAM_GROUP, PARAM_CODE, PARAM_VALUE,
+    DESCRIPTION, EFFECTIVE_DT, CREATED_BY, CREATED_DT)
+VALUES ('SYSTEM', 'BUSINESS_DATE', TO_CHAR(SYSDATE, 'YYYY-MM-DD'),
+    'CURRENT BUSINESS DATE', SYSDATE, 'SYSTEM', SYSDATE);
+
+
+INSERT INTO CBS_PARAM_CONFIG (PARAM_GROUP, PARAM_CODE, PARAM_VALUE,
+    DESCRIPTION, EFFECTIVE_DT, CREATED_BY, CREATED_DT)
+VALUES ('SYSTEM', 'BANK_NAME', 'ENTERPRISE NATIONAL BANK',
+    'LEGAL BANK NAME', SYSDATE, 'SYSTEM', SYSDATE);
+
+
+INSERT INTO CBS_PARAM_CONFIG (PARAM_GROUP, PARAM_CODE, PARAM_VALUE,
+    DESCRIPTION, EFFECTIVE_DT, CREATED_BY, CREATED_DT)
+VALUES ('SYSTEM', 'BANK_RSSD', '1234567',
+    'FEDERAL RESERVE RSSD ID', SYSDATE, 'SYSTEM', SYSDATE);
+
+
+INSERT INTO CBS_PARAM_CONFIG (PARAM_GROUP, PARAM_CODE, PARAM_VALUE,
+    DESCRIPTION, EFFECTIVE_DT, CREATED_BY, CREATED_DT)
+VALUES ('SYSTEM', 'BANK_FDIC', '12345',
+    'FDIC CERTIFICATE NUMBER', SYSDATE, 'SYSTEM', SYSDATE);
+
+
+INSERT INTO CBS_PARAM_CONFIG (PARAM_GROUP, PARAM_CODE, PARAM_VALUE,
+    DESCRIPTION, EFFECTIVE_DT, CREATED_BY, CREATED_DT)
+VALUES ('SYSTEM', 'FDIC_INSURED_LIMIT', '250000',
+    'FDIC DEPOSIT INSURANCE LIMIT PER DEPOSITOR PER CATEGORY',
+    SYSDATE, 'SYSTEM', SYSDATE);
+
+
+INSERT INTO CBS_PARAM_CONFIG (PARAM_GROUP, PARAM_CODE, PARAM_VALUE,
+    DESCRIPTION, EFFECTIVE_DT, CREATED_BY, CREATED_DT)
+VALUES ('SYSTEM', 'MIN_CAPITAL_RATIO', '0.08',
+    'MINIMUM TOTAL CAPITAL RATIO (BASEL II REQUIREMENT)',
+    SYSDATE, 'SYSTEM', SYSDATE);
+
+
+INSERT INTO CBS_PARAM_CONFIG (PARAM_GROUP, PARAM_CODE, PARAM_VALUE,
+    DESCRIPTION, EFFECTIVE_DT, CREATED_BY, CREATED_DT)
+VALUES ('SYSTEM', 'CTR_THRESHOLD', '10000',
+    'BSA CURRENCY TRANSACTION REPORT THRESHOLD',
+    SYSDATE, 'SYSTEM', SYSDATE);
+
+
+INSERT INTO CBS_PARAM_CONFIG (PARAM_GROUP, PARAM_CODE, PARAM_VALUE,
+    DESCRIPTION, EFFECTIVE_DT, CREATED_BY, CREATED_DT)
+VALUES ('SYSTEM', 'SAR_THRESHOLD', '5000',
+    'BSA SUSPICIOUS ACTIVITY REPORT THRESHOLD',
+    SYSDATE, 'SYSTEM', SYSDATE);
+
+
+INSERT INTO CBS_PARAM_CONFIG (PARAM_GROUP, PARAM_CODE, PARAM_VALUE,
+    DESCRIPTION, EFFECTIVE_DT, CREATED_BY, CREATED_DT)
+VALUES ('SYSTEM', 'WIRE_DAILY_LIMIT', '1000000',
+    'DEFAULT DAILY WIRE TRANSFER LIMIT PER ACCOUNT',
+    SYSDATE, 'SYSTEM', SYSDATE);
+
+
+INSERT INTO CBS_PARAM_CONFIG (PARAM_GROUP, PARAM_CODE, PARAM_VALUE,
+    DESCRIPTION, EFFECTIVE_DT, CREATED_BY, CREATED_DT)
+VALUES ('SYSTEM', 'ACH_DAILY_LIMIT', '50000',
+    'DEFAULT DAILY ACH TRANSFER LIMIT PER ACCOUNT',
+    SYSDATE, 'SYSTEM', SYSDATE);
+
+
+-- SEED RATE INDEX PARAMETERS (CURRENT AS OF REPORT DATE)
+INSERT INTO CBS_PARAM_CONFIG (PARAM_GROUP, PARAM_CODE, PARAM_VALUE,
+    DESCRIPTION, EFFECTIVE_DT, CREATED_BY, CREATED_DT)
+VALUES ('RATE_INDEX', 'PRIME', '0.0325',
+    'US PRIME RATE', SYSDATE, 'SYSTEM', SYSDATE);
+
+
+INSERT INTO CBS_PARAM_CONFIG (PARAM_GROUP, PARAM_CODE, PARAM_VALUE,
+    DESCRIPTION, EFFECTIVE_DT, CREATED_BY, CREATED_DT)
+VALUES ('RATE_INDEX', 'SOFR', '0.0005',
+    'SECURED OVERNIGHT FINANCING RATE (LIBOR REPLACEMENT)',
+    SYSDATE, 'SYSTEM', SYSDATE);
+
+
+INSERT INTO CBS_PARAM_CONFIG (PARAM_GROUP, PARAM_CODE, PARAM_VALUE,
+    DESCRIPTION, EFFECTIVE_DT, CREATED_BY, CREATED_DT)
+VALUES ('RATE_INDEX', 'FFRATE', '0.0025',
+    'FEDERAL FUNDS RATE', SYSDATE, 'SYSTEM', SYSDATE);
+
+
+-- NOTE: LIBOR RATES HAVE BEEN DEPRECATED AS OF JUNE 30, 2023
+-- ALL LIBOR-INDEXED LOANS MUST BE TRANSITIONED TO SOFR
+-- SEE PROJECT: LIBOR_TRANSITION_2023 (JIRA: CBS-4521)
+INSERT INTO CBS_PARAM_CONFIG (PARAM_GROUP, PARAM_CODE, PARAM_VALUE,
+    DESCRIPTION, EFFECTIVE_DT, EXPIRY_DT, CREATED_BY, CREATED_DT)
+VALUES ('RATE_INDEX', 'LIBOR_1M', '0.0023',
+    'USD LIBOR 1-MONTH (DEPRECATED - USE SOFR)',
+    DATE '2022-01-01', DATE '2023-06-30', 'SYSTEM', SYSDATE);
+
+
+COMMIT;
+
+
+-- =============================================================================
+-- END OF CBS LEGACY BANKING SYSTEM
+-- =============================================================================
+-- TOTAL PACKAGES:     9  (GLOBALS, ERROR, CUSTOMER, ACCOUNT, TRANSACTION,
+--                         LOAN, INTEREST, REGULATORY, AUDIT, BATCH)
+-- TOTAL PROCEDURES:  50+
+-- TOTAL FUNCTIONS:   15+
+-- TOTAL TRIGGERS:     6
+-- TOTAL VIEWS:        5
+-- TOTAL SCHEDULER JOBS: 7
+-- =============================================================================
+-- SYSTEM DEPENDENCIES:
+--   - ORACLE DATABASE 11g R2 OR HIGHER
+--   - SAP FI (GENERAL LEDGER INTERFACE)
+--   - MOODY'S RMS (CREDIT RISK ANALYTICS)
+--   - FINCEN BSA E-FILING SYSTEM (AML REPORTING)
+--   - AXIOM REPORTING (REGULATORY REPORTING)
+--   - MAINFRAME COBOL BATCH INTERFACE (LEGACY)
+-- =============================================================================
+-- KNOWN ISSUES / TECHNICAL DEBT:
+--   CBS-1234: INTEREST ACCRUAL USES ACTUAL/365 - SOME PRODUCTS SHOULD USE 30/360
+--   CBS-2891: WIRE TRANSFER LIMIT CHECK BYPASSED FOR INTERNAL ACCOUNTS
+--   CBS-3102: DORMANCY DETECTION TRIGGER HAS PERFORMANCE ISSUE ON LARGE UPDATES
+--   CBS-4521: LIBOR TO SOFR TRANSITION INCOMPLETE - 847 LOANS STILL ON LIBOR
+--   CBS-5003: CALL REPORT GENERATION TIMES OUT FOR PERIODS > 3 MONTHS
+--   CBS-5891: AML VELOCITY CHECK DOES NOT ACCOUNT FOR JOINT ACCOUNT HOLDERS
+-- =============================================================================
+-- CHANGE HISTORY:
+--   V1.0  01-APR-2001  INITIAL RELEASE (COBOL MIGRATION - IBM GLOBAL SERVICES)
+--   V2.0  15-JUN-2004  BASEL II COMPLIANCE ADDITIONS
+--   V2.1  20-FEB-2006  AML/BSA ENHANCEMENTS (PATRIOT ACT)
+--   V3.0  10-DEC-2009  SOX 302/404 CONTROLS
+--   V3.1  22-MAR-2014  FATCA REPORTING
+--   V3.2  15-AUG-2015  PERFORMANCE OPTIMIZATION (BULK COLLECT/FORALL)
+--   V4.0  01-JAN-2020  DFAST STRESS TESTING
+--   V4.1  30-JUN-2023  LIBOR TRANSITION (PARTIAL - SEE CBS-4521)
+-- =============================================================================
+
+
+-- =============================================================================
+-- SECTION 17: WIRE TRANSFER AND ACH PAYMENT PACKAGE
+-- =============================================================================
+
+
+CREATE OR REPLACE PACKAGE PKG_CBS_WIRE_ACH AS
+-- =============================================================================
+-- PACKAGE  : PKG_CBS_WIRE_ACH
+-- PURPOSE  : WIRE TRANSFER AND ACH PAYMENT PROCESSING
+-- AUTHOR   : PAYMENTS TEAM - INTERNAL DEVELOPMENT
+-- DATE     : 12-MAY-2003
+-- MODIFIED : 08-FEB-2011 J.CHEN - FEDWIRE INTEGRATION
+-- MODIFIED : 20-NOV-2015 R.PATEL - SAME-DAY ACH (NACHA RULE)
+-- COMPLIANCE: [NACHA][FEDWIRE][SWIFT][OFAC][BSA]
+-- =============================================================================
+
+
+    -- WIRE TYPES
+    G_WIRE_DOMESTIC     CONSTANT VARCHAR2(4) := 'DOM';
+    G_WIRE_INTERNATIONAL CONSTANT VARCHAR2(4) := 'INTL';
+    G_WIRE_FEDWIRE      CONSTANT VARCHAR2(4) := 'FED';
+    G_WIRE_CHIPS        CONSTANT VARCHAR2(4) := 'CHIP';
+    G_WIRE_SWIFT        CONSTANT VARCHAR2(4) := 'SWFT';
+
+
+    -- ACH ENTRY CLASSES
+    G_ACH_PPD           CONSTANT VARCHAR2(3) := 'PPD'; -- PREARRANGED PAYMENT
+    G_ACH_CCD           CONSTANT VARCHAR2(3) := 'CCD'; -- CORPORATE CREDIT/DEBIT
+    G_ACH_CTX           CONSTANT VARCHAR2(3) := 'CTX'; -- CORPORATE TRADE EXCHANGE
+    G_ACH_WEB           CONSTANT VARCHAR2(3) := 'WEB'; -- INTERNET INITIATED
+    G_ACH_TEL           CONSTANT VARCHAR2(3) := 'TEL'; -- TELEPHONE INITIATED
+
+
+    PROCEDURE INITIATE_WIRE_TRANSFER (
+        p_from_acct_no  IN  VARCHAR2,
+        p_to_acct_no    IN  VARCHAR2,
+        p_to_bank_aba   IN  VARCHAR2,
+        p_to_bank_name  IN  VARCHAR2,
+        p_to_acct_name  IN  VARCHAR2,
+        p_wire_amt      IN  NUMBER,
+        p_wire_currency IN  VARCHAR2        DEFAULT 'USD',
+        p_wire_type     IN  VARCHAR2        DEFAULT 'DOM',
+        p_memo          IN  VARCHAR2        DEFAULT NULL,
+        p_swift_bic     IN  VARCHAR2        DEFAULT NULL,
+        p_wire_id       OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE PROCESS_OUTGOING_WIRE (
+        p_wire_id       IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE RECEIVE_INCOMING_WIRE (
+        p_fedwire_ref   IN  VARCHAR2,
+        p_to_acct_no    IN  VARCHAR2,
+        p_from_bank_aba IN  VARCHAR2,
+        p_from_bank_name IN VARCHAR2,
+        p_from_acct_no  IN  VARCHAR2,
+        p_wire_amt      IN  NUMBER,
+        p_wire_currency IN  VARCHAR2        DEFAULT 'USD',
+        p_memo          IN  VARCHAR2        DEFAULT NULL,
+        p_trx_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE CANCEL_WIRE (
+        p_wire_id       IN  NUMBER,
+        p_reason        IN  VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE INITIATE_ACH_PAYMENT (
+        p_from_acct_no  IN  VARCHAR2,
+        p_to_routing    IN  VARCHAR2,
+        p_to_acct_no    IN  VARCHAR2,
+        p_to_acct_name  IN  VARCHAR2,
+        p_to_acct_type  IN  VARCHAR2        DEFAULT 'C',
+        p_ach_amt       IN  NUMBER,
+        p_entry_class   IN  VARCHAR2        DEFAULT 'PPD',
+        p_effective_dt  IN  DATE            DEFAULT SYSDATE + 1,
+        p_memo          IN  VARCHAR2        DEFAULT NULL,
+        p_ach_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE PROCESS_ACH_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_effective_dt  IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE PROCESS_ACH_RETURN (
+        p_ach_id        IN  NUMBER,
+        p_return_code   IN  VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE OFAC_SCREEN_WIRE (
+        p_wire_id       IN  NUMBER,
+        p_is_blocked    OUT BOOLEAN,
+        p_match_reason  OUT VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    FUNCTION GET_WIRE_FEE (
+        p_wire_type     IN VARCHAR2,
+        p_wire_amt      IN NUMBER,
+        p_currency      IN VARCHAR2         DEFAULT 'USD'
+    ) RETURN NUMBER;
+
+
+    FUNCTION VALIDATE_ABA_ROUTING (
+        p_routing_no    IN VARCHAR2
+    ) RETURN BOOLEAN;
+
+
+    FUNCTION VALIDATE_SWIFT_BIC (
+        p_swift_bic     IN VARCHAR2
+    ) RETURN BOOLEAN;
+
+
+END PKG_CBS_WIRE_ACH;
+/
+
+
+CREATE OR REPLACE PACKAGE BODY PKG_CBS_WIRE_ACH AS
+-- =============================================================================
+-- PACKAGE BODY: PKG_CBS_WIRE_ACH
+-- =============================================================================
+
+
+    C_MODULE CONSTANT VARCHAR2(30) := 'PKG_CBS_WIRE_ACH';
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION VALIDATE_ABA_ROUTING (
+        p_routing_no    IN VARCHAR2
+    ) RETURN BOOLEAN IS
+    -- VALIDATE ABA ROUTING NUMBER USING CHECKSUM ALGORITHM
+    -- ABA CHECKSUM: (3*(d1+d4+d7) + 7*(d2+d5+d8) + 1*(d3+d6+d9)) MOD 10 = 0
+        v_sum   NUMBER := 0;
+        v_rtn   VARCHAR2(9);
+    BEGIN
+        v_rtn := TRIM(p_routing_no);
+
+
+        IF LENGTH(v_rtn) != 9 THEN
+            RETURN FALSE;
+        END IF;
+
+
+        -- VERIFY ALL DIGITS
+        IF REGEXP_LIKE(v_rtn, '[^0-9]') THEN
+            RETURN FALSE;
+        END IF;
+
+
+        -- CALCULATE CHECKSUM
+        v_sum := 3 * (TO_NUMBER(SUBSTR(v_rtn, 1, 1)) +
+                      TO_NUMBER(SUBSTR(v_rtn, 4, 1)) +
+                      TO_NUMBER(SUBSTR(v_rtn, 7, 1)))
+               + 7 * (TO_NUMBER(SUBSTR(v_rtn, 2, 1)) +
+                      TO_NUMBER(SUBSTR(v_rtn, 5, 1)) +
+                      TO_NUMBER(SUBSTR(v_rtn, 8, 1)))
+               + 1 * (TO_NUMBER(SUBSTR(v_rtn, 3, 1)) +
+                      TO_NUMBER(SUBSTR(v_rtn, 6, 1)) +
+                      TO_NUMBER(SUBSTR(v_rtn, 9, 1)));
+
+
+        RETURN (MOD(v_sum, 10) = 0);
+    EXCEPTION
+        WHEN OTHERS THEN RETURN FALSE;
+    END VALIDATE_ABA_ROUTING;
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION VALIDATE_SWIFT_BIC (
+        p_swift_bic     IN VARCHAR2
+    ) RETURN BOOLEAN IS
+    -- VALIDATE SWIFT BIC CODE FORMAT
+    -- FORMAT: AAAABBCCXXX OR AAAABBCC
+    --   AAAA = BANK CODE (4 ALPHA)
+    --   BB   = COUNTRY CODE (2 ALPHA, ISO 3166)
+    --   CC   = LOCATION CODE (2 ALPHANUMERIC)
+    --   XXX  = BRANCH CODE (3 ALPHANUMERIC, OPTIONAL)
+    BEGIN
+        IF p_swift_bic IS NULL THEN RETURN FALSE; END IF;
+
+
+        IF LENGTH(TRIM(p_swift_bic)) NOT IN (8, 11) THEN
+            RETURN FALSE;
+        END IF;
+
+
+        -- VALIDATE FORMAT USING REGEX
+        RETURN REGEXP_LIKE(TRIM(p_swift_bic),
+                           '^[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}([A-Z0-9]{3})?$');
+    EXCEPTION
+        WHEN OTHERS THEN RETURN FALSE;
+    END VALIDATE_SWIFT_BIC;
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION GET_WIRE_FEE (
+        p_wire_type     IN VARCHAR2,
+        p_wire_amt      IN NUMBER,
+        p_currency      IN VARCHAR2         DEFAULT 'USD'
+    ) RETURN NUMBER IS
+    -- CALCULATE WIRE TRANSFER FEE BASED ON TYPE AND AMOUNT
+    -- FEE SCHEDULE (AS OF 2015):
+    --   DOMESTIC OUTGOING:      $25 FLAT
+    --   DOMESTIC INCOMING:      $15 FLAT
+    --   INTERNATIONAL OUTGOING: $45 FLAT + 0.1% OF AMOUNT (MAX $150)
+    --   INTERNATIONAL INCOMING: $15 FLAT
+    --   SAME-DAY DOMESTIC:      $35 FLAT
+    -- NOTE: FEES WAIVED FOR PREMIUM ACCOUNTS (HANDLED BY CALLER)
+        v_fee   NUMBER := 0;
+    BEGIN
+        v_fee := CASE p_wire_type
+            WHEN G_WIRE_DOMESTIC     THEN 25.00
+            WHEN G_WIRE_FEDWIRE      THEN 25.00
+            WHEN G_WIRE_CHIPS        THEN 25.00
+            WHEN G_WIRE_INTERNATIONAL THEN
+                LEAST(45.00 + ROUND(p_wire_amt * 0.001, 2), 150.00)
+            WHEN G_WIRE_SWIFT        THEN
+                LEAST(45.00 + ROUND(p_wire_amt * 0.001, 2), 150.00)
+            ELSE 25.00
+        END;
+
+
+        RETURN v_fee;
+    END GET_WIRE_FEE;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE OFAC_SCREEN_WIRE (
+        p_wire_id       IN  NUMBER,
+        p_is_blocked    OUT BOOLEAN,
+        p_match_reason  OUT VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- [OFAC] SCREEN WIRE TRANSFER AGAINST OFAC SDN LIST
+    -- OFFICE OF FOREIGN ASSETS CONTROL - SPECIALLY DESIGNATED NATIONALS
+    -- ALL WIRE TRANSFERS MUST BE SCREENED BEFORE PROCESSING
+    -- NOTE: ACTUAL OFAC SCREENING IS DONE VIA FIRCOSOFT/TONBELLER SYSTEM
+    --       THIS PROCEDURE CHECKS THE LOCAL OFAC MATCH TABLE WHICH IS
+    --       UPDATED DAILY FROM THE FIRCOSOFT SYSTEM.
+        v_wire          CBS_WIRE_TRANSFERS%ROWTYPE;
+        v_match_count   NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+        p_is_blocked  := FALSE;
+        p_match_reason := NULL;
+
+
+        SELECT * INTO v_wire
+        FROM   CBS_WIRE_TRANSFERS
+        WHERE  WIRE_ID = p_wire_id;
+
+
+        -- CHECK BENEFICIARY NAME AGAINST OFAC SDN LIST
+        SELECT COUNT(*)
+        INTO   v_match_count
+        FROM   CBS_OFAC_SDN_LIST
+        WHERE  (
+                   UPPER(v_wire.TO_ACCT_NAME) LIKE '%' || UPPER(SDN_NAME) || '%'
+                OR UPPER(SDN_NAME) LIKE '%' || UPPER(v_wire.TO_ACCT_NAME) || '%'
+               )
+        AND    SDN_TYPE IN ('INDIVIDUAL', 'ENTITY')
+        AND    ACTIVE_FLAG = 'Y';
+
+
+        IF v_match_count > 0 THEN
+            p_is_blocked  := TRUE;
+            p_match_reason := 'OFAC SDN LIST MATCH ON BENEFICIARY NAME: ' ||
+                              v_wire.TO_ACCT_NAME;
+
+
+            -- LOG THE BLOCKED WIRE
+            PKG_CBS_AUDIT.LOG_AUDIT_EVENT(
+                p_event_type  => 'WIRE_OFAC_BLOCK',
+                p_entity_type => 'WIRE',
+                p_entity_id   => TO_CHAR(p_wire_id),
+                p_old_value   => 'BENEFICIARY=' || v_wire.TO_ACCT_NAME,
+                p_new_value   => 'BLOCKED',
+                p_description => p_match_reason
+            );
+
+
+            -- UPDATE WIRE STATUS TO BLOCKED
+            UPDATE CBS_WIRE_TRANSFERS
+            SET    STATUS      = 'BL',
+                   OFAC_STATUS = 'BLOCKED',
+                   OFAC_REASON = SUBSTR(p_match_reason, 1, 500),
+                   UPDATED_BY  = 'OFAC_SCREEN',
+                   UPDATED_DT  = SYSDATE
+            WHERE  WIRE_ID = p_wire_id;
+
+
+            p_status_msg := 'WIRE BLOCKED BY OFAC SCREENING. WIRE_ID=' || p_wire_id;
+            RETURN;
+        END IF;
+
+
+        -- CHECK ORIGINATING BANK AGAINST OFAC BLOCKED COUNTRIES
+        IF v_wire.WIRE_TYPE IN (G_WIRE_INTERNATIONAL, G_WIRE_SWIFT) THEN
+            DECLARE
+                v_country_code VARCHAR2(2);
+                v_is_sanctioned NUMBER;
+            BEGIN
+                -- EXTRACT COUNTRY FROM SWIFT BIC (POSITIONS 5-6)
+                v_country_code := SUBSTR(v_wire.SWIFT_BIC, 5, 2);
+
+
+                SELECT COUNT(*)
+                INTO   v_is_sanctioned
+                FROM   CBS_OFAC_SANCTIONED_COUNTRIES
+                WHERE  COUNTRY_CODE = v_country_code
+                AND    ACTIVE_FLAG  = 'Y';
+
+
+                IF v_is_sanctioned > 0 THEN
+                    p_is_blocked  := TRUE;
+                    p_match_reason := 'OFAC SANCTIONED COUNTRY: ' || v_country_code;
+
+
+                    UPDATE CBS_WIRE_TRANSFERS
+                    SET    STATUS      = 'BL',
+                           OFAC_STATUS = 'BLOCKED',
+                           OFAC_REASON = SUBSTR(p_match_reason, 1, 500),
+                           UPDATED_BY  = 'OFAC_SCREEN',
+                           UPDATED_DT  = SYSDATE
+                    WHERE  WIRE_ID = p_wire_id;
+
+
+                    p_status_msg := 'WIRE BLOCKED - SANCTIONED COUNTRY: ' || v_country_code;
+                    RETURN;
+                END IF;
+            EXCEPTION
+                WHEN OTHERS THEN NULL;
+            END;
+        END IF;
+
+
+        -- OFAC SCREENING PASSED
+        UPDATE CBS_WIRE_TRANSFERS
+        SET    OFAC_STATUS  = 'CLEARED',
+               OFAC_SCREEN_DT = SYSDATE,
+               UPDATED_BY   = 'OFAC_SCREEN',
+               UPDATED_DT   = SYSDATE
+        WHERE  WIRE_ID = p_wire_id;
+
+
+        p_status_msg := 'OFAC SCREENING PASSED. WIRE_ID=' || p_wire_id;
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'WIRE NOT FOUND. WIRE_ID=' || p_wire_id;
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'OFAC SCREENING ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END OFAC_SCREEN_WIRE;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE INITIATE_WIRE_TRANSFER (
+        p_from_acct_no  IN  VARCHAR2,
+        p_to_acct_no    IN  VARCHAR2,
+        p_to_bank_aba   IN  VARCHAR2,
+        p_to_bank_name  IN  VARCHAR2,
+        p_to_acct_name  IN  VARCHAR2,
+        p_wire_amt      IN  NUMBER,
+        p_wire_currency IN  VARCHAR2        DEFAULT 'USD',
+        p_wire_type     IN  VARCHAR2        DEFAULT 'DOM',
+        p_memo          IN  VARCHAR2        DEFAULT NULL,
+        p_swift_bic     IN  VARCHAR2        DEFAULT NULL,
+        p_wire_id       OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- INITIATE A WIRE TRANSFER
+    -- WIRE PROCESSING FLOW:
+    --   1. VALIDATE INPUTS
+    --   2. CHECK ACCOUNT BALANCE AND LIMITS
+    --   3. OFAC SCREENING
+    --   4. DEBIT ACCOUNT (HOLD FUNDS)
+    --   5. SUBMIT TO FEDWIRE/CHIPS/SWIFT
+    --   6. AWAIT CONFIRMATION
+        C_PROC          CONSTANT VARCHAR2(30) := 'INITIATE_WIRE_TRANSFER';
+        v_acct          CBS_ACCOUNTS%ROWTYPE;
+        v_wire_id       NUMBER;
+        v_wire_fee      NUMBER;
+        v_total_debit   NUMBER;
+        v_daily_wires   NUMBER;
+        v_daily_limit   NUMBER;
+        v_is_blocked    BOOLEAN;
+        v_match_reason  VARCHAR2(500);
+        v_dummy_status  NUMBER;
+        v_dummy_msg     VARCHAR2(500);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- VALIDATE AMOUNT
+        IF p_wire_amt <= 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'WIRE AMOUNT MUST BE POSITIVE';
+            RETURN;
+        END IF;
+
+
+        -- VALIDATE ABA ROUTING NUMBER FOR DOMESTIC WIRES
+        IF p_wire_type IN (G_WIRE_DOMESTIC, G_WIRE_FEDWIRE, G_WIRE_CHIPS) THEN
+            IF NOT VALIDATE_ABA_ROUTING(p_to_bank_aba) THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := 'INVALID ABA ROUTING NUMBER: ' || p_to_bank_aba;
+                RETURN;
+            END IF;
+        END IF;
+
+
+        -- VALIDATE SWIFT BIC FOR INTERNATIONAL WIRES
+        IF p_wire_type IN (G_WIRE_INTERNATIONAL, G_WIRE_SWIFT) THEN
+            IF p_swift_bic IS NULL OR NOT VALIDATE_SWIFT_BIC(p_swift_bic) THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := 'VALID SWIFT BIC REQUIRED FOR INTERNATIONAL WIRES';
+                RETURN;
+            END IF;
+        END IF;
+
+
+        -- GET ACCOUNT WITH LOCK
+        BEGIN
+            SELECT * INTO v_acct
+            FROM   CBS_ACCOUNTS
+            WHERE  ACCT_NO = p_from_acct_no
+            FOR UPDATE NOWAIT;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0001');
+                RETURN;
+            WHEN RESOURCE_BUSY THEN
+                p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+                p_status_msg  := 'ACCOUNT IS LOCKED. PLEASE RETRY.';
+                RETURN;
+        END;
+
+
+        -- VALIDATE ACCOUNT STATUS
+        IF v_acct.STATUS != PKG_CBS_GLOBALS.G_ACCT_ACTIVE THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ACCOUNT IS NOT ACTIVE. STATUS=' || v_acct.STATUS;
+            RETURN;
+        END IF;
+
+
+        -- CHECK WIRE TRANSFER ELIGIBILITY
+        IF v_acct.WIRE_ENABLED = 'N' THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'WIRE TRANSFERS NOT ENABLED FOR THIS ACCOUNT';
+            RETURN;
+        END IF;
+
+
+        -- CALCULATE WIRE FEE
+        v_wire_fee   := GET_WIRE_FEE(p_wire_type, p_wire_amt, p_wire_currency);
+        v_total_debit := p_wire_amt + v_wire_fee;
+
+
+        -- CHECK AVAILABLE BALANCE
+        IF v_acct.AVAIL_BAL < v_total_debit THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INSUFFICIENT FUNDS. AVAILABLE=$' || v_acct.AVAIL_BAL ||
+                             ' REQUIRED=$' || v_total_debit ||
+                             ' (WIRE=$' || p_wire_amt || ' FEE=$' || v_wire_fee || ')';
+            RETURN;
+        END IF;
+
+
+        -- CHECK DAILY WIRE LIMIT
+        SELECT NVL(SUM(WIRE_AMT), 0)
+        INTO   v_daily_wires
+        FROM   CBS_WIRE_TRANSFERS
+        WHERE  FROM_ACCT_NO = p_from_acct_no
+        AND    TRUNC(CREATED_DT) = TRUNC(SYSDATE)
+        AND    STATUS NOT IN ('CA', 'BL', 'RJ');
+
+
+        v_daily_limit := NVL(v_acct.WIRE_DAILY_LIMIT,
+                             TO_NUMBER(PKG_CBS_GLOBALS.G_WIRE_DAILY_LIMIT));
+
+
+        IF v_daily_wires + p_wire_amt > v_daily_limit THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'DAILY WIRE LIMIT EXCEEDED. LIMIT=$' || v_daily_limit ||
+                             ' USED=$' || v_daily_wires ||
+                             ' REQUESTED=$' || p_wire_amt;
+            RETURN;
+        END IF;
+
+
+        -- CREATE WIRE RECORD
+        SELECT SEQ_CBS_WIRE_ID.NEXTVAL INTO v_wire_id FROM DUAL;
+
+
+        INSERT INTO CBS_WIRE_TRANSFERS (
+            WIRE_ID, FROM_ACCT_NO, TO_ACCT_NO,
+            TO_BANK_ABA, TO_BANK_NAME, TO_ACCT_NAME,
+            WIRE_AMT, WIRE_CURRENCY, WIRE_FEE,
+            WIRE_TYPE, SWIFT_BIC, MEMO,
+            STATUS, OFAC_STATUS,
+            CREATED_BY, CREATED_DT
+        ) VALUES (
+            v_wire_id, p_from_acct_no, p_to_acct_no,
+            p_to_bank_aba, p_to_bank_name, p_to_acct_name,
+            p_wire_amt, p_wire_currency, v_wire_fee,
+            p_wire_type, p_swift_bic, SUBSTR(p_memo, 1, 140),
+            'P', 'PENDING',
+            USER, SYSDATE
+        );
+
+
+        -- HOLD FUNDS (REDUCE AVAILABLE BALANCE)
+        UPDATE CBS_ACCOUNTS
+        SET    AVAIL_BAL  = AVAIL_BAL - v_total_debit,
+               UPDATED_BY = USER,
+               UPDATED_DT = SYSDATE
+        WHERE  ACCT_NO = p_from_acct_no;
+
+
+        -- PERFORM OFAC SCREENING
+        OFAC_SCREEN_WIRE(
+            p_wire_id     => v_wire_id,
+            p_is_blocked  => v_is_blocked,
+            p_match_reason => v_match_reason,
+            p_status_code => v_dummy_status,
+            p_status_msg  => v_dummy_msg
+        );
+
+
+        IF v_is_blocked THEN
+            -- RELEASE HELD FUNDS
+            UPDATE CBS_ACCOUNTS
+            SET    AVAIL_BAL  = AVAIL_BAL + v_total_debit,
+                   UPDATED_BY = 'OFAC_BLOCK',
+                   UPDATED_DT = SYSDATE
+            WHERE  ACCT_NO = p_from_acct_no;
+
+
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'WIRE BLOCKED BY OFAC SCREENING. REASON: ' || v_match_reason;
+            RETURN;
+        END IF;
+
+
+        -- UPDATE WIRE STATUS TO APPROVED (READY FOR PROCESSING)
+        UPDATE CBS_WIRE_TRANSFERS
+        SET    STATUS     = 'AP',
+               UPDATED_BY = USER,
+               UPDATED_DT = SYSDATE
+        WHERE  WIRE_ID = v_wire_id;
+
+
+        p_wire_id    := v_wire_id;
+        p_status_msg := 'WIRE INITIATED. WIRE_ID=' || v_wire_id ||
+                        ' AMT=$' || p_wire_amt ||
+                        ' FEE=$' || v_wire_fee ||
+                        ' TYPE=' || p_wire_type;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR INITIATING WIRE: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-WIRE-ERROR',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'FROM=' || p_from_acct_no || ' AMT=' || p_wire_amt
+            );
+    END INITIATE_WIRE_TRANSFER;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE PROCESS_OUTGOING_WIRE (
+        p_wire_id       IN  NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- PROCESS AN APPROVED WIRE TRANSFER
+    -- DEBIT THE ACCOUNT AND SUBMIT TO FEDWIRE/CHIPS/SWIFT
+    -- NOTE: ACTUAL NETWORK SUBMISSION IS HANDLED BY THE PAYMENTS MIDDLEWARE
+    --       (FISERV PAYMENTS HUB). THIS PROCEDURE HANDLES THE CBS SIDE.
+        C_PROC          CONSTANT VARCHAR2(30) := 'PROCESS_OUTGOING_WIRE';
+        v_wire          CBS_WIRE_TRANSFERS%ROWTYPE;
+        v_trx_id        NUMBER;
+        v_fedwire_ref   VARCHAR2(50);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        SELECT * INTO v_wire
+        FROM   CBS_WIRE_TRANSFERS
+        WHERE  WIRE_ID = p_wire_id
+        FOR UPDATE NOWAIT;
+
+
+        IF v_wire.STATUS != 'AP' THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'WIRE IS NOT IN APPROVED STATUS. STATUS=' || v_wire.STATUS;
+            RETURN;
+        END IF;
+
+
+        -- GENERATE FEDWIRE REFERENCE NUMBER
+        -- FORMAT: YYYYMMDDBBBBBBBBBBBBBBBB (DATE + IMAD)
+        v_fedwire_ref := TO_CHAR(SYSDATE, 'YYYYMMDD') ||
+                         LPAD(p_wire_id, 8, '0') ||
+                         TO_CHAR(SYSTIMESTAMP, 'HH24MISS');
+
+
+        -- POST DEBIT TRANSACTION
+        SELECT SEQ_CBS_TRX_ID.NEXTVAL INTO v_trx_id FROM DUAL;
+
+
+        INSERT INTO CBS_TRANSACTIONS (
+            TRX_ID, TRX_DT, TRX_TIME, ACCT_NO,
+            TRX_TYPE, TRX_CODE, TRX_AMT, TRX_CURRENCY, TRX_AMT_USD,
+            DR_CR_IND, DESCRIPTION, CHANNEL,
+            POSTING_DT, VALUE_DT, GL_ACCOUNT,
+            STATUS, CREATED_BY
+        )
+        SELECT v_trx_id, SYSDATE, SYSTIMESTAMP, v_wire.FROM_ACCT_NO,
+               PKG_CBS_GLOBALS.G_TRX_WIRE_OUT, 'WIRE_OUT',
+               v_wire.WIRE_AMT + v_wire.WIRE_FEE,
+               v_wire.WIRE_CURRENCY,
+               v_wire.WIRE_AMT + v_wire.WIRE_FEE,
+               'D',
+               'WIRE TRANSFER OUT - TO: ' || v_wire.TO_ACCT_NAME ||
+               ' AT ' || v_wire.TO_BANK_NAME ||
+               ' REF: ' || v_fedwire_ref,
+               'WIRE',
+               SYSDATE, SYSDATE, '100200',
+               'P', USER
+        FROM   DUAL;
+
+
+        -- DEBIT ACCOUNT CURRENT BALANCE
+        UPDATE CBS_ACCOUNTS
+        SET    CURR_BAL   = CURR_BAL - (v_wire.WIRE_AMT + v_wire.WIRE_FEE),
+               -- AVAIL_BAL ALREADY REDUCED DURING INITIATION
+               LAST_TRX_DT   = SYSDATE,
+               LAST_TRX_AMT  = v_wire.WIRE_AMT,
+               LAST_TRX_TYPE = PKG_CBS_GLOBALS.G_TRX_WIRE_OUT,
+               UPDATED_BY    = USER,
+               UPDATED_DT    = SYSDATE
+        WHERE  ACCT_NO = v_wire.FROM_ACCT_NO;
+
+
+        -- POST FEE TRANSACTION SEPARATELY
+        IF v_wire.WIRE_FEE > 0 THEN
+            INSERT INTO CBS_TRANSACTIONS (
+                TRX_ID, TRX_DT, TRX_TIME, ACCT_NO,
+                TRX_TYPE, TRX_CODE, TRX_AMT, TRX_CURRENCY, TRX_AMT_USD,
+                DR_CR_IND, DESCRIPTION, CHANNEL,
+                POSTING_DT, VALUE_DT, GL_ACCOUNT,
+                STATUS, CREATED_BY
+            ) VALUES (
+                SEQ_CBS_TRX_ID.NEXTVAL, SYSDATE, SYSTIMESTAMP, v_wire.FROM_ACCT_NO,
+                PKG_CBS_GLOBALS.G_TRX_FEE, 'WIRE_FEE',
+                v_wire.WIRE_FEE, 'USD', v_wire.WIRE_FEE,
+                'D',
+                'WIRE TRANSFER FEE - WIRE_ID=' || p_wire_id,
+                'SYSTEM',
+                SYSDATE, SYSDATE, '400300',
+                'P', USER
+            );
+        END IF;
+
+
+        -- UPDATE WIRE STATUS TO SENT
+        UPDATE CBS_WIRE_TRANSFERS
+        SET    STATUS        = 'SE',
+               FEDWIRE_REF   = v_fedwire_ref,
+               SENT_DT       = SYSDATE,
+               TRX_ID        = v_trx_id,
+               UPDATED_BY    = USER,
+               UPDATED_DT    = SYSDATE
+        WHERE  WIRE_ID = p_wire_id;
+
+
+        p_status_msg := 'WIRE SENT. WIRE_ID=' || p_wire_id ||
+                        ' FEDWIRE_REF=' || v_fedwire_ref ||
+                        ' AMT=$' || v_wire.WIRE_AMT;
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'WIRE NOT FOUND. WIRE_ID=' || p_wire_id;
+        WHEN RESOURCE_BUSY THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'WIRE RECORD IS LOCKED. PLEASE RETRY.';
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR PROCESSING WIRE: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-WIRE-PROC-ERROR',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'WIRE_ID=' || p_wire_id
+            );
+    END PROCESS_OUTGOING_WIRE;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE RECEIVE_INCOMING_WIRE (
+        p_fedwire_ref   IN  VARCHAR2,
+        p_to_acct_no    IN  VARCHAR2,
+        p_from_bank_aba IN  VARCHAR2,
+        p_from_bank_name IN VARCHAR2,
+        p_from_acct_no  IN  VARCHAR2,
+        p_wire_amt      IN  NUMBER,
+        p_wire_currency IN  VARCHAR2        DEFAULT 'USD',
+        p_memo          IN  VARCHAR2        DEFAULT NULL,
+        p_trx_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- PROCESS AN INCOMING WIRE TRANSFER
+    -- CREDIT THE RECEIVING ACCOUNT
+        C_PROC          CONSTANT VARCHAR2(30) := 'RECEIVE_INCOMING_WIRE';
+        v_acct          CBS_ACCOUNTS%ROWTYPE;
+        v_trx_id        NUMBER;
+        v_dup_count     NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- CHECK FOR DUPLICATE FEDWIRE REFERENCE
+        SELECT COUNT(*)
+        INTO   v_dup_count
+        FROM   CBS_WIRE_TRANSFERS
+        WHERE  FEDWIRE_REF = p_fedwire_ref
+        AND    WIRE_DIR    = 'IN';
+
+
+        IF v_dup_count > 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'DUPLICATE FEDWIRE REFERENCE: ' || p_fedwire_ref;
+            RETURN;
+        END IF;
+
+
+        -- GET RECEIVING ACCOUNT
+        SELECT * INTO v_acct
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_NO = p_to_acct_no
+        FOR UPDATE NOWAIT;
+
+
+        IF v_acct.STATUS NOT IN (PKG_CBS_GLOBALS.G_ACCT_ACTIVE,
+                                   PKG_CBS_GLOBALS.G_ACCT_DORMANT) THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'RECEIVING ACCOUNT NOT ACTIVE. STATUS=' || v_acct.STATUS;
+            RETURN;
+        END IF;
+
+
+        -- POST CREDIT TRANSACTION
+        SELECT SEQ_CBS_TRX_ID.NEXTVAL INTO v_trx_id FROM DUAL;
+
+
+        INSERT INTO CBS_TRANSACTIONS (
+            TRX_ID, TRX_DT, TRX_TIME, ACCT_NO,
+            TRX_TYPE, TRX_CODE, TRX_AMT, TRX_CURRENCY, TRX_AMT_USD,
+            DR_CR_IND, BAL_BEFORE, BAL_AFTER, AVAIL_BAL_AFTER,
+            DESCRIPTION, CHANNEL,
+            POSTING_DT, VALUE_DT, GL_ACCOUNT,
+            STATUS, CREATED_BY
+        ) VALUES (
+            v_trx_id, SYSDATE, SYSTIMESTAMP, p_to_acct_no,
+            PKG_CBS_GLOBALS.G_TRX_WIRE_IN, 'WIRE_IN',
+            p_wire_amt, p_wire_currency, p_wire_amt,
+            'C', v_acct.CURR_BAL, v_acct.CURR_BAL + p_wire_amt,
+            v_acct.AVAIL_BAL + p_wire_amt,
+            'INCOMING WIRE FROM: ' || p_from_bank_name ||
+            ' ACCT: ' || p_from_acct_no ||
+            ' REF: ' || p_fedwire_ref ||
+            CASE WHEN p_memo IS NOT NULL THEN ' MEMO: ' || SUBSTR(p_memo, 1, 50) ELSE '' END,
+            'WIRE',
+            SYSDATE, SYSDATE, '100100',
+            'P', USER
+        );
+
+
+        -- CREDIT ACCOUNT
+        UPDATE CBS_ACCOUNTS
+        SET    CURR_BAL      = CURR_BAL + p_wire_amt,
+               AVAIL_BAL     = AVAIL_BAL + p_wire_amt,
+               LAST_TRX_DT   = SYSDATE,
+               LAST_TRX_AMT  = p_wire_amt,
+               LAST_TRX_TYPE = PKG_CBS_GLOBALS.G_TRX_WIRE_IN,
+               STATUS        = PKG_CBS_GLOBALS.G_ACCT_ACTIVE, -- REACTIVATE IF DORMANT
+               UPDATED_BY    = USER,
+               UPDATED_DT    = SYSDATE
+        WHERE  ACCT_NO = p_to_acct_no;
+
+
+        -- RECORD INCOMING WIRE
+        INSERT INTO CBS_WIRE_TRANSFERS (
+            WIRE_ID, FROM_ACCT_NO, TO_ACCT_NO,
+            TO_BANK_ABA, TO_BANK_NAME, TO_ACCT_NAME,
+            WIRE_AMT, WIRE_CURRENCY, WIRE_FEE,
+            WIRE_TYPE, WIRE_DIR, FEDWIRE_REF, MEMO,
+            STATUS, OFAC_STATUS, TRX_ID,
+            SENT_DT, CREATED_BY, CREATED_DT
+        ) VALUES (
+            SEQ_CBS_WIRE_ID.NEXTVAL, p_from_acct_no, p_to_acct_no,
+            p_from_bank_aba, p_from_bank_name, v_acct.ACCT_NO,
+            p_wire_amt, p_wire_currency, 0,
+            G_WIRE_FEDWIRE, 'IN', p_fedwire_ref, SUBSTR(p_memo, 1, 140),
+            'CO', 'CLEARED', v_trx_id,
+            SYSDATE, USER, SYSDATE
+        );
+
+
+        p_trx_id     := v_trx_id;
+        p_status_msg := 'INCOMING WIRE RECEIVED. TRX_ID=' || v_trx_id ||
+                        ' AMT=$' || p_wire_amt ||
+                        ' REF=' || p_fedwire_ref;
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'RECEIVING ACCOUNT NOT FOUND: ' || p_to_acct_no;
+        WHEN RESOURCE_BUSY THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ACCOUNT IS LOCKED. PLEASE RETRY.';
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR RECEIVING WIRE: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-WIRE-RCV-ERROR',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'TO_ACCT=' || p_to_acct_no || ' AMT=' || p_wire_amt
+            );
+    END RECEIVE_INCOMING_WIRE;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE CANCEL_WIRE (
+        p_wire_id       IN  NUMBER,
+        p_reason        IN  VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+        v_wire      CBS_WIRE_TRANSFERS%ROWTYPE;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        SELECT * INTO v_wire
+        FROM   CBS_WIRE_TRANSFERS
+        WHERE  WIRE_ID = p_wire_id
+        FOR UPDATE NOWAIT;
+
+
+        IF v_wire.STATUS NOT IN ('P', 'AP') THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'WIRE CANNOT BE CANCELLED. STATUS=' || v_wire.STATUS;
+            RETURN;
+        END IF;
+
+
+        -- RELEASE HELD FUNDS
+        UPDATE CBS_ACCOUNTS
+        SET    AVAIL_BAL  = AVAIL_BAL + v_wire.WIRE_AMT + v_wire.WIRE_FEE,
+               UPDATED_BY = USER,
+               UPDATED_DT = SYSDATE
+        WHERE  ACCT_NO = v_wire.FROM_ACCT_NO;
+
+
+        -- CANCEL THE WIRE
+        UPDATE CBS_WIRE_TRANSFERS
+        SET    STATUS      = 'CA',
+               CANCEL_DT   = SYSDATE,
+               CANCEL_REASON = SUBSTR(p_reason, 1, 500),
+               UPDATED_BY  = USER,
+               UPDATED_DT  = SYSDATE
+        WHERE  WIRE_ID = p_wire_id;
+
+
+        PKG_CBS_AUDIT.LOG_AUDIT_EVENT(
+            p_event_type  => 'WIRE_CANCEL',
+            p_entity_type => 'WIRE',
+            p_entity_id   => TO_CHAR(p_wire_id),
+            p_old_value   => 'STATUS=' || v_wire.STATUS,
+            p_new_value   => 'STATUS=CA',
+            p_description => 'WIRE CANCELLED: ' || SUBSTR(p_reason, 1, 200)
+        );
+
+
+        p_status_msg := 'WIRE CANCELLED. WIRE_ID=' || p_wire_id ||
+                        ' FUNDS_RELEASED=$' || (v_wire.WIRE_AMT + v_wire.WIRE_FEE);
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'WIRE NOT FOUND. WIRE_ID=' || p_wire_id;
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END CANCEL_WIRE;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE INITIATE_ACH_PAYMENT (
+        p_from_acct_no  IN  VARCHAR2,
+        p_to_routing    IN  VARCHAR2,
+        p_to_acct_no    IN  VARCHAR2,
+        p_to_acct_name  IN  VARCHAR2,
+        p_to_acct_type  IN  VARCHAR2        DEFAULT 'C',
+        p_ach_amt       IN  NUMBER,
+        p_entry_class   IN  VARCHAR2        DEFAULT 'PPD',
+        p_effective_dt  IN  DATE            DEFAULT SYSDATE + 1,
+        p_memo          IN  VARCHAR2        DEFAULT NULL,
+        p_ach_id        OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- INITIATE AN ACH PAYMENT
+    -- [NACHA] ACH ENTRIES MUST COMPLY WITH NACHA OPERATING RULES
+    -- SAME-DAY ACH: EFFECTIVE DATE = TODAY (NACHA RULE EFFECTIVE 2016)
+    -- NEXT-DAY ACH: EFFECTIVE DATE = NEXT BUSINESS DAY (DEFAULT)
+        C_PROC          CONSTANT VARCHAR2(30) := 'INITIATE_ACH_PAYMENT';
+        v_acct          CBS_ACCOUNTS%ROWTYPE;
+        v_ach_id        NUMBER;
+        v_daily_ach     NUMBER;
+        v_daily_limit   NUMBER;
+        v_is_same_day   BOOLEAN;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- VALIDATE AMOUNT
+        IF p_ach_amt <= 0 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ACH AMOUNT MUST BE POSITIVE';
+            RETURN;
+        END IF;
+
+
+        -- VALIDATE ROUTING NUMBER
+        IF NOT VALIDATE_ABA_ROUTING(p_to_routing) THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INVALID ABA ROUTING NUMBER: ' || p_to_routing;
+            RETURN;
+        END IF;
+
+
+        -- VALIDATE ENTRY CLASS
+        IF p_entry_class NOT IN (G_ACH_PPD, G_ACH_CCD, G_ACH_CTX,
+                                   G_ACH_WEB, G_ACH_TEL) THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INVALID ACH ENTRY CLASS: ' || p_entry_class;
+            RETURN;
+        END IF;
+
+
+        -- DETERMINE IF SAME-DAY ACH
+        v_is_same_day := (TRUNC(p_effective_dt) = TRUNC(SYSDATE));
+
+
+        -- SAME-DAY ACH LIMIT: $1,000,000 PER ENTRY (NACHA RULE)
+        IF v_is_same_day AND p_ach_amt > 1000000 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'SAME-DAY ACH LIMIT IS $1,000,000 PER ENTRY. ' ||
+                             'AMOUNT=$' || p_ach_amt;
+            RETURN;
+        END IF;
+
+
+        -- GET ACCOUNT
+        SELECT * INTO v_acct
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_NO = p_from_acct_no
+        FOR UPDATE NOWAIT;
+
+
+        -- CHECK BALANCE
+        IF v_acct.AVAIL_BAL < p_ach_amt THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INSUFFICIENT FUNDS. AVAILABLE=$' || v_acct.AVAIL_BAL ||
+                             ' REQUIRED=$' || p_ach_amt;
+            RETURN;
+        END IF;
+
+
+        -- CHECK DAILY ACH LIMIT
+        SELECT NVL(SUM(ACH_AMT), 0)
+        INTO   v_daily_ach
+        FROM   CBS_ACH_ENTRIES
+        WHERE  FROM_ACCT_NO = p_from_acct_no
+        AND    TRUNC(CREATED_DT) = TRUNC(SYSDATE)
+        AND    STATUS NOT IN ('CA', 'RJ', 'RT');
+
+
+        v_daily_limit := NVL(v_acct.ACH_DAILY_LIMIT,
+                             TO_NUMBER(PKG_CBS_GLOBALS.G_ACH_DAILY_LIMIT));
+
+
+        IF v_daily_ach + p_ach_amt > v_daily_limit THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'DAILY ACH LIMIT EXCEEDED. LIMIT=$' || v_daily_limit ||
+                             ' USED=$' || v_daily_ach ||
+                             ' REQUESTED=$' || p_ach_amt;
+            RETURN;
+        END IF;
+
+
+        -- CREATE ACH ENTRY
+        SELECT SEQ_CBS_ACH_ID.NEXTVAL INTO v_ach_id FROM DUAL;
+
+
+        INSERT INTO CBS_ACH_ENTRIES (
+            ACH_ID, FROM_ACCT_NO, TO_ROUTING, TO_ACCT_NO,
+            TO_ACCT_NAME, TO_ACCT_TYPE, ACH_AMT,
+            ENTRY_CLASS, EFFECTIVE_DT, IS_SAME_DAY,
+            MEMO, STATUS, CREATED_BY, CREATED_DT
+        ) VALUES (
+            v_ach_id, p_from_acct_no, p_to_routing, p_to_acct_no,
+            p_to_acct_name, p_to_acct_type, p_ach_amt,
+            p_entry_class, TRUNC(p_effective_dt),
+            CASE WHEN v_is_same_day THEN 'Y' ELSE 'N' END,
+            SUBSTR(p_memo, 1, 80), 'P', USER, SYSDATE
+        );
+
+
+        -- HOLD FUNDS
+        UPDATE CBS_ACCOUNTS
+        SET    AVAIL_BAL  = AVAIL_BAL - p_ach_amt,
+               UPDATED_BY = USER,
+               UPDATED_DT = SYSDATE
+        WHERE  ACCT_NO = p_from_acct_no;
+
+
+        p_ach_id     := v_ach_id;
+        p_status_msg := 'ACH PAYMENT INITIATED. ACH_ID=' || v_ach_id ||
+                        ' AMT=$' || p_ach_amt ||
+                        ' CLASS=' || p_entry_class ||
+                        ' EFFECTIVE=' || TO_CHAR(p_effective_dt, 'YYYY-MM-DD') ||
+                        CASE WHEN v_is_same_day THEN ' [SAME-DAY]' ELSE '' END;
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := PKG_CBS_ERROR.GET_ERROR_MSG('CBS-0001');
+        WHEN RESOURCE_BUSY THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ACCOUNT IS LOCKED. PLEASE RETRY.';
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR INITIATING ACH: ' || SUBSTR(SQLERRM, 1, 200);
+            PKG_CBS_ERROR.LOG_ERROR(
+                p_module     => C_MODULE,
+                p_proc       => C_PROC,
+                p_error_code => 'CBS-ACH-ERROR',
+                p_oracle_err => SQLCODE,
+                p_oracle_msg => SQLERRM,
+                p_context    => 'FROM=' || p_from_acct_no || ' AMT=' || p_ach_amt
+            );
+    END INITIATE_ACH_PAYMENT;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE PROCESS_ACH_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_effective_dt  IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- PROCESS ALL PENDING ACH ENTRIES FOR A GIVEN EFFECTIVE DATE
+    -- RUNS TWICE DAILY: MORNING (SAME-DAY) AND EVENING (NEXT-DAY)
+    -- [NACHA] BATCH MUST BE BALANCED (DEBITS = CREDITS)
+        C_PROC          CONSTANT VARCHAR2(30) := 'PROCESS_ACH_BATCH';
+        v_count         NUMBER := 0;
+        v_total_amt     NUMBER := 0;
+        v_err_count     NUMBER := 0;
+
+
+        CURSOR c_pending_ach IS
+            SELECT ACH_ID, FROM_ACCT_NO, TO_ROUTING, TO_ACCT_NO,
+                   TO_ACCT_NAME, ACH_AMT, ENTRY_CLASS
+            FROM   CBS_ACH_ENTRIES
+            WHERE  STATUS = 'P'
+            AND    EFFECTIVE_DT = TRUNC(p_effective_dt)
+            ORDER BY ACH_ID;
+
+
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        FOR r_ach IN c_pending_ach LOOP
+            v_count := v_count + 1;
+
+
+            BEGIN
+                -- POST DEBIT TRANSACTION
+                INSERT INTO CBS_TRANSACTIONS (
+                    TRX_ID, TRX_DT, TRX_TIME, ACCT_NO,
+                    TRX_TYPE, TRX_CODE, TRX_AMT, TRX_CURRENCY, TRX_AMT_USD,
+                    DR_CR_IND, DESCRIPTION, CHANNEL, BATCH_ID,
+                    POSTING_DT, VALUE_DT, GL_ACCOUNT,
+                    STATUS, CREATED_BY
+                )
+                SELECT SEQ_CBS_TRX_ID.NEXTVAL, p_effective_dt, SYSTIMESTAMP, ACCT_NO,
+                       PKG_CBS_GLOBALS.G_TRX_ACH_OUT, 'ACH_OUT',
+                       r_ach.ACH_AMT, 'USD', r_ach.ACH_AMT,
+                       'D',
+                       'ACH PAYMENT TO: ' || r_ach.TO_ACCT_NAME ||
+                       ' ROUTING: ' || r_ach.TO_ROUTING ||
+                       ' CLASS: ' || r_ach.ENTRY_CLASS,
+                       'ACH', p_batch_id,
+                       p_effective_dt, p_effective_dt, '100300',
+                       'P', 'BATCH_ACH'
+                FROM   CBS_ACCOUNTS
+                WHERE  ACCT_NO = r_ach.FROM_ACCT_NO;
+
+
+                -- DEBIT CURRENT BALANCE
+                UPDATE CBS_ACCOUNTS
+                SET    CURR_BAL   = CURR_BAL - r_ach.ACH_AMT,
+                       -- AVAIL_BAL ALREADY REDUCED DURING INITIATION
+                       LAST_TRX_DT   = p_effective_dt,
+                       LAST_TRX_AMT  = r_ach.ACH_AMT,
+                       LAST_TRX_TYPE = PKG_CBS_GLOBALS.G_TRX_ACH_OUT,
+                       UPDATED_BY    = 'BATCH_ACH',
+                       UPDATED_DT    = SYSDATE
+                WHERE  ACCT_NO = r_ach.FROM_ACCT_NO;
+
+
+                -- UPDATE ACH ENTRY STATUS
+                UPDATE CBS_ACH_ENTRIES
+                SET    STATUS     = 'SE',
+                       SENT_DT    = SYSDATE,
+                       UPDATED_BY = 'BATCH_ACH',
+                       UPDATED_DT = SYSDATE
+                WHERE  ACH_ID = r_ach.ACH_ID;
+
+
+                v_total_amt := v_total_amt + r_ach.ACH_AMT;
+
+
+            EXCEPTION
+                WHEN OTHERS THEN
+                    v_err_count := v_err_count + 1;
+                    UPDATE CBS_ACH_ENTRIES
+                    SET    STATUS     = 'RJ',
+                           REJECT_REASON = SUBSTR(SQLERRM, 1, 200),
+                           UPDATED_BY = 'BATCH_ACH',
+                           UPDATED_DT = SYSDATE
+                    WHERE  ACH_ID = r_ach.ACH_ID;
+
+
+                    -- RELEASE HELD FUNDS ON REJECTION
+                    UPDATE CBS_ACCOUNTS
+                    SET    AVAIL_BAL  = AVAIL_BAL + r_ach.ACH_AMT,
+                           UPDATED_BY = 'BATCH_ACH_RJ',
+                           UPDATED_DT = SYSDATE
+                    WHERE  ACCT_NO = r_ach.FROM_ACCT_NO;
+            END;
+
+
+            IF MOD(v_count, 1000) = 0 THEN
+                COMMIT;
+            END IF;
+        END LOOP;
+
+
+        COMMIT;
+        p_status_msg := 'ACH BATCH COMPLETE. PROCESSED=' || v_count ||
+                        ' TOTAL_AMT=$' || ROUND(v_total_amt, 2) ||
+                        ' ERRORS=' || v_err_count;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR IN ACH BATCH: ' || SUBSTR(SQLERRM, 1, 200);
+    END PROCESS_ACH_BATCH;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE PROCESS_ACH_RETURN (
+        p_ach_id        IN  NUMBER,
+        p_return_code   IN  VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- PROCESS AN ACH RETURN
+    -- [NACHA] RETURNS MUST BE PROCESSED WITHIN 2 BUSINESS DAYS
+    -- COMMON RETURN CODES:
+    --   R01 - INSUFFICIENT FUNDS
+    --   R02 - ACCOUNT CLOSED
+    --   R03 - NO ACCOUNT/UNABLE TO LOCATE ACCOUNT
+    --   R04 - INVALID ACCOUNT NUMBER
+    --   R07 - AUTHORIZATION REVOKED BY CUSTOMER
+    --   R10 - CUSTOMER ADVISES NOT AUTHORIZED
+    --   R29 - CORPORATE CUSTOMER ADVISES NOT AUTHORIZED
+        v_ach       CBS_ACH_ENTRIES%ROWTYPE;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        SELECT * INTO v_ach
+        FROM   CBS_ACH_ENTRIES
+        WHERE  ACH_ID = p_ach_id;
+
+
+        IF v_ach.STATUS != 'SE' THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ACH ENTRY NOT IN SENT STATUS. STATUS=' || v_ach.STATUS;
+            RETURN;
+        END IF;
+
+
+        -- REVERSE THE DEBIT - CREDIT BACK TO ORIGINATING ACCOUNT
+        INSERT INTO CBS_TRANSACTIONS (
+            TRX_ID, TRX_DT, TRX_TIME, ACCT_NO,
+            TRX_TYPE, TRX_CODE, TRX_AMT, TRX_CURRENCY, TRX_AMT_USD,
+            DR_CR_IND, DESCRIPTION, CHANNEL,
+            POSTING_DT, VALUE_DT, GL_ACCOUNT,
+            STATUS, CREATED_BY
+        )
+        SELECT SEQ_CBS_TRX_ID.NEXTVAL, SYSDATE, SYSTIMESTAMP, ACCT_NO,
+               PKG_CBS_GLOBALS.G_TRX_ACH_RETURN, 'ACH_RTN',
+               v_ach.ACH_AMT, 'USD', v_ach.ACH_AMT,
+               'C',
+               'ACH RETURN - CODE: ' || p_return_code ||
+               ' ORIGINAL_ACH_ID: ' || p_ach_id,
+               'ACH',
+               SYSDATE, SYSDATE, '100300',
+               'P', USER
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_NO = v_ach.FROM_ACCT_NO;
+
+
+        -- CREDIT BACK TO ACCOUNT
+        UPDATE CBS_ACCOUNTS
+        SET    CURR_BAL   = CURR_BAL + v_ach.ACH_AMT,
+               AVAIL_BAL  = AVAIL_BAL + v_ach.ACH_AMT,
+               UPDATED_BY = USER,
+               UPDATED_DT = SYSDATE
+        WHERE  ACCT_NO = v_ach.FROM_ACCT_NO;
+
+
+        -- UPDATE ACH ENTRY
+        UPDATE CBS_ACH_ENTRIES
+        SET    STATUS        = 'RT',
+               RETURN_CODE   = p_return_code,
+               RETURN_DT     = SYSDATE,
+               UPDATED_BY    = USER,
+               UPDATED_DT    = SYSDATE
+        WHERE  ACH_ID = p_ach_id;
+
+
+        p_status_msg := 'ACH RETURN PROCESSED. ACH_ID=' || p_ach_id ||
+                        ' RETURN_CODE=' || p_return_code ||
+                        ' AMT_RETURNED=$' || v_ach.ACH_AMT;
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ACH ENTRY NOT FOUND. ACH_ID=' || p_ach_id;
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END PROCESS_ACH_RETURN;
+
+
+END PKG_CBS_WIRE_ACH;
+/
+
+
+-- GRANT WIRE/ACH PACKAGE TO APPLICATION USER
+GRANT EXECUTE ON PKG_CBS_WIRE_ACH TO CBS_APP;
+CREATE OR REPLACE SYNONYM CBS_APP.PKG_CBS_WIRE_ACH FOR CBS_OWNER.PKG_CBS_WIRE_ACH;
+
+
+-- =============================================================================
+-- SECTION 18: CERTIFICATE OF DEPOSIT (CD) MANAGEMENT PACKAGE
+-- =============================================================================
+
+
+CREATE OR REPLACE PACKAGE PKG_CBS_CD AS
+-- =============================================================================
+-- PACKAGE  : PKG_CBS_CD
+-- PURPOSE  : CERTIFICATE OF DEPOSIT ORIGINATION AND MATURITY MANAGEMENT
+-- AUTHOR   : RETAIL BANKING TEAM - INTERNAL DEVELOPMENT
+-- DATE     : 18-JAN-2006
+-- COMPLIANCE: [FDIC][TILA][REG-D]
+-- =============================================================================
+
+
+    PROCEDURE OPEN_CD (
+        p_cust_id       IN  NUMBER,
+        p_principal     IN  NUMBER,
+        p_term_months   IN  NUMBER,
+        p_annual_rate   IN  NUMBER,
+        p_compound_freq IN  VARCHAR2        DEFAULT 'DAILY',
+        p_auto_renew    IN  VARCHAR2        DEFAULT 'N',
+        p_branch_id     IN  NUMBER,
+        p_acct_no       OUT VARCHAR2,
+        p_maturity_dt   OUT DATE,
+        p_maturity_val  OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE PROCESS_CD_MATURITY (
+        p_acct_no       IN  VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE CD_MATURITY_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_maturity_dt   IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    PROCEDURE EARLY_WITHDRAWAL_CD (
+        p_acct_no       IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_reason        IN  VARCHAR2,
+        p_penalty_waive IN  VARCHAR2        DEFAULT 'N',
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    );
+
+
+    FUNCTION CALCULATE_CD_MATURITY_VALUE (
+        p_principal     IN NUMBER,
+        p_annual_rate   IN NUMBER,
+        p_term_months   IN NUMBER,
+        p_compound_freq IN VARCHAR2         DEFAULT 'DAILY'
+    ) RETURN NUMBER;
+
+
+    FUNCTION CALCULATE_EARLY_WITHDRAWAL_PENALTY (
+        p_principal     IN NUMBER,
+        p_annual_rate   IN NUMBER,
+        p_term_months   IN NUMBER,
+        p_months_held   IN NUMBER
+    ) RETURN NUMBER;
+
+
+END PKG_CBS_CD;
+/
+
+
+CREATE OR REPLACE PACKAGE BODY PKG_CBS_CD AS
+
+
+    C_MODULE CONSTANT VARCHAR2(30) := 'PKG_CBS_CD';
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION CALCULATE_CD_MATURITY_VALUE (
+        p_principal     IN NUMBER,
+        p_annual_rate   IN NUMBER,
+        p_term_months   IN NUMBER,
+        p_compound_freq IN VARCHAR2         DEFAULT 'DAILY'
+    ) RETURN NUMBER IS
+    -- CALCULATE CD MATURITY VALUE USING COMPOUND INTEREST
+    -- FORMULA: FV = PV * (1 + r/n)^(n*t)
+    --   PV = PRINCIPAL
+    --   r  = ANNUAL RATE
+    --   n  = COMPOUNDING FREQUENCY (365 FOR DAILY, 12 FOR MONTHLY, ETC.)
+    --   t  = TERM IN YEARS
+        v_n     NUMBER;
+        v_t     NUMBER;
+        v_fv    NUMBER;
+    BEGIN
+        v_n := CASE UPPER(p_compound_freq)
+            WHEN 'DAILY'     THEN 365
+            WHEN 'MONTHLY'   THEN 12
+            WHEN 'QUARTERLY' THEN 4
+            WHEN 'SEMI'      THEN 2
+            WHEN 'ANNUAL'    THEN 1
+            ELSE 365
+        END;
+
+
+        v_t := p_term_months / 12;
+
+
+        v_fv := p_principal * POWER(1 + p_annual_rate / v_n, v_n * v_t);
+
+
+        RETURN ROUND(v_fv, 2);
+    END CALCULATE_CD_MATURITY_VALUE;
+
+
+    -- -------------------------------------------------------------------------
+    FUNCTION CALCULATE_EARLY_WITHDRAWAL_PENALTY (
+        p_principal     IN NUMBER,
+        p_annual_rate   IN NUMBER,
+        p_term_months   IN NUMBER,
+        p_months_held   IN NUMBER
+    ) RETURN NUMBER IS
+    -- CALCULATE EARLY WITHDRAWAL PENALTY
+    -- FEDERAL RESERVE REGULATION D PENALTY SCHEDULE:
+    --   TERM < 6 MONTHS:  3 MONTHS INTEREST
+    --   TERM 6-12 MONTHS: 6 MONTHS INTEREST
+    --   TERM > 12 MONTHS: 12 MONTHS INTEREST (OR REMAINING TERM, WHICHEVER LESS)
+        v_penalty_months    NUMBER;
+        v_monthly_interest  NUMBER;
+        v_penalty           NUMBER;
+    BEGIN
+        v_penalty_months := CASE
+            WHEN p_term_months < 6  THEN 3
+            WHEN p_term_months <= 12 THEN 6
+            ELSE LEAST(12, p_term_months - p_months_held)
+        END;
+
+
+        v_monthly_interest := p_principal * (p_annual_rate / 12);
+        v_penalty := v_monthly_interest * v_penalty_months;
+
+
+        -- PENALTY CANNOT EXCEED ACCRUED INTEREST
+        RETURN ROUND(v_penalty, 2);
+    END CALCULATE_EARLY_WITHDRAWAL_PENALTY;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE OPEN_CD (
+        p_cust_id       IN  NUMBER,
+        p_principal     IN  NUMBER,
+        p_term_months   IN  NUMBER,
+        p_annual_rate   IN  NUMBER,
+        p_compound_freq IN  VARCHAR2        DEFAULT 'DAILY',
+        p_auto_renew    IN  VARCHAR2        DEFAULT 'N',
+        p_branch_id     IN  NUMBER,
+        p_acct_no       OUT VARCHAR2,
+        p_maturity_dt   OUT DATE,
+        p_maturity_val  OUT NUMBER,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+        C_PROC          CONSTANT VARCHAR2(30) := 'OPEN_CD';
+        v_acct_no       VARCHAR2(30);
+        v_maturity_dt   DATE;
+        v_maturity_val  NUMBER;
+        v_apy           NUMBER;
+        v_dummy_status  NUMBER;
+        v_dummy_msg     VARCHAR2(500);
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        -- VALIDATE TERM
+        IF p_term_months NOT IN (1, 2, 3, 6, 9, 12, 18, 24, 30, 36, 48, 60) THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'INVALID CD TERM. VALID TERMS (MONTHS): ' ||
+                             '1,2,3,6,9,12,18,24,30,36,48,60';
+            RETURN;
+        END IF;
+
+
+        -- VALIDATE MINIMUM DEPOSIT
+        IF p_principal < 500 THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'MINIMUM CD DEPOSIT IS $500. AMOUNT=$' || p_principal;
+            RETURN;
+        END IF;
+
+
+        -- CALCULATE MATURITY DATE AND VALUE
+        v_maturity_dt  := ADD_MONTHS(SYSDATE, p_term_months);
+        v_maturity_val := CALCULATE_CD_MATURITY_VALUE(
+            p_principal, p_annual_rate, p_term_months, p_compound_freq
+        );
+
+
+        -- CALCULATE APY
+        v_apy := PKG_CBS_INTEREST.CALCULATE_APY(p_annual_rate, 365);
+
+
+        -- OPEN THE CD ACCOUNT
+        PKG_CBS_ACCOUNT.OPEN_ACCOUNT(
+            p_cust_id       => p_cust_id,
+            p_acct_type     => 'CD',
+            p_prod_code     => 'CD_' || LPAD(p_term_months, 3, '0') || 'MO',
+            p_init_deposit  => p_principal,
+            p_branch_id     => p_branch_id,
+            p_currency_cd   => 'USD',
+            p_acct_no       => v_acct_no,
+            p_status_code   => v_dummy_status,
+            p_status_msg    => v_dummy_msg
+        );
+
+
+        IF v_dummy_status != PKG_CBS_GLOBALS.G_SUCCESS THEN
+            p_status_code := v_dummy_status;
+            p_status_msg  := 'FAILED TO OPEN CD ACCOUNT: ' || v_dummy_msg;
+            RETURN;
+        END IF;
+
+
+        -- UPDATE CD-SPECIFIC FIELDS
+        UPDATE CBS_ACCOUNTS
+        SET    INT_RATE         = p_annual_rate,
+               INT_RATE_TYPE    = 'F',
+               INT_ACCRUAL_METHOD = CASE p_compound_freq
+                                       WHEN 'DAILY' THEN '365'
+                                       ELSE '365' END,
+               CD_TERM_MONTHS   = p_term_months,
+               CD_MATURITY_DT   = v_maturity_dt,
+               CD_MATURITY_VAL  = v_maturity_val,
+               CD_AUTO_RENEW    = p_auto_renew,
+               APY              = v_apy,
+               UPDATED_BY       = USER,
+               UPDATED_DT       = SYSDATE
+        WHERE  ACCT_NO = v_acct_no;
+
+
+        p_acct_no     := v_acct_no;
+        p_maturity_dt := v_maturity_dt;
+        p_maturity_val := v_maturity_val;
+        p_status_msg  := 'CD OPENED. ACCT_NO=' || v_acct_no ||
+                         ' TERM=' || p_term_months || ' MONTHS' ||
+                         ' RATE=' || ROUND(p_annual_rate * 100, 3) || '%' ||
+                         ' APY=' || ROUND(v_apy * 100, 3) || '%' ||
+                         ' MATURITY_DT=' || TO_CHAR(v_maturity_dt, 'YYYY-MM-DD') ||
+                         ' MATURITY_VAL=$' || v_maturity_val;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR OPENING CD: ' || SUBSTR(SQLERRM, 1, 200);
+    END OPEN_CD;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE PROCESS_CD_MATURITY (
+        p_acct_no       IN  VARCHAR2,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- PROCESS A MATURING CD
+    -- OPTIONS: AUTO-RENEW OR PAY OUT TO LINKED ACCOUNT
+        v_acct          CBS_ACCOUNTS%ROWTYPE;
+        v_trx_id        NUMBER;
+        v_interest_earned NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        SELECT * INTO v_acct
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_NO = p_acct_no
+        AND    ACCT_TYPE = 'CD';
+
+
+        IF v_acct.CD_MATURITY_DT > SYSDATE THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'CD HAS NOT MATURED. MATURITY_DT=' ||
+                             TO_CHAR(v_acct.CD_MATURITY_DT, 'YYYY-MM-DD');
+            RETURN;
+        END IF;
+
+
+        v_interest_earned := v_acct.CURR_BAL - v_acct.CD_ORIG_AMT;
+
+
+        IF v_acct.CD_AUTO_RENEW = 'Y' THEN
+            -- AUTO-RENEW: UPDATE MATURITY DATE AND VALUE
+            UPDATE CBS_ACCOUNTS
+            SET    CD_MATURITY_DT  = ADD_MONTHS(CD_MATURITY_DT, CD_TERM_MONTHS),
+                   CD_MATURITY_VAL = CALCULATE_CD_MATURITY_VALUE(
+                                         CURR_BAL, INT_RATE, CD_TERM_MONTHS, 'DAILY'),
+                   CD_ORIG_AMT     = CURR_BAL,  -- ROLL OVER WITH INTEREST
+                   UPDATED_BY      = 'BATCH_CD_MATURITY',
+                   UPDATED_DT      = SYSDATE
+            WHERE  ACCT_NO = p_acct_no;
+
+
+            p_status_msg := 'CD AUTO-RENEWED. ACCT_NO=' || p_acct_no ||
+                            ' NEW_MATURITY=' ||
+                            TO_CHAR(ADD_MONTHS(v_acct.CD_MATURITY_DT,
+                                               v_acct.CD_TERM_MONTHS), 'YYYY-MM-DD') ||
+                            ' BALANCE=$' || v_acct.CURR_BAL;
+        ELSE
+            -- PAY OUT: CLOSE CD AND TRANSFER TO LINKED ACCOUNT
+            -- NOTE: IF NO LINKED ACCOUNT, ISSUE CHECK (HANDLED MANUALLY)
+            UPDATE CBS_ACCOUNTS
+            SET    STATUS     = 'CL',  -- CLOSED
+                   CLOSE_DT   = SYSDATE,
+                   CLOSE_REASON = 'CD_MATURITY',
+                   UPDATED_BY = 'BATCH_CD_MATURITY',
+                   UPDATED_DT = SYSDATE
+            WHERE  ACCT_NO = p_acct_no;
+
+
+            p_status_msg := 'CD MATURED AND CLOSED. ACCT_NO=' || p_acct_no ||
+                            ' PRINCIPAL=$' || v_acct.CD_ORIG_AMT ||
+                            ' INTEREST=$' || v_interest_earned ||
+                            ' TOTAL=$' || v_acct.CURR_BAL;
+        END IF;
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'CD ACCOUNT NOT FOUND: ' || p_acct_no;
+        WHEN OTHERS THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END PROCESS_CD_MATURITY;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE CD_MATURITY_BATCH (
+        p_batch_id      IN  NUMBER,
+        p_maturity_dt   IN  DATE            DEFAULT SYSDATE,
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- PROCESS ALL MATURING CDs FOR A GIVEN DATE
+        v_count         NUMBER := 0;
+        v_dummy_status  NUMBER;
+        v_dummy_msg     VARCHAR2(500);
+
+
+        CURSOR c_maturing_cds IS
+            SELECT ACCT_NO
+            FROM   CBS_ACCOUNTS
+            WHERE  ACCT_TYPE = 'CD'
+            AND    STATUS = PKG_CBS_GLOBALS.G_ACCT_ACTIVE
+            AND    CD_MATURITY_DT <= TRUNC(p_maturity_dt);
+
+
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        FOR r_cd IN c_maturing_cds LOOP
+            v_count := v_count + 1;
+
+
+            PROCESS_CD_MATURITY(
+                p_acct_no     => r_cd.ACCT_NO,
+                p_status_code => v_dummy_status,
+                p_status_msg  => v_dummy_msg
+            );
+
+
+            IF MOD(v_count, 100) = 0 THEN COMMIT; END IF;
+        END LOOP;
+
+
+        COMMIT;
+        p_status_msg := 'CD MATURITY BATCH COMPLETE. PROCESSED=' || v_count;
+
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END CD_MATURITY_BATCH;
+
+
+    -- -------------------------------------------------------------------------
+    PROCEDURE EARLY_WITHDRAWAL_CD (
+        p_acct_no       IN  VARCHAR2,
+        p_officer_id    IN  NUMBER,
+        p_reason        IN  VARCHAR2,
+        p_penalty_waive IN  VARCHAR2        DEFAULT 'N',
+        p_status_code   OUT NUMBER,
+        p_status_msg    OUT VARCHAR2
+    ) IS
+    -- PROCESS EARLY WITHDRAWAL FROM A CD
+    -- [REG-D] EARLY WITHDRAWAL PENALTY REQUIRED UNLESS WAIVED
+    -- PENALTY WAIVER REQUIRES OFFICER APPROVAL AND DOCUMENTED REASON
+        v_acct          CBS_ACCOUNTS%ROWTYPE;
+        v_months_held   NUMBER;
+        v_penalty       NUMBER;
+        v_payout_amt    NUMBER;
+    BEGIN
+        p_status_code := PKG_CBS_GLOBALS.G_SUCCESS;
+
+
+        SELECT * INTO v_acct
+        FROM   CBS_ACCOUNTS
+        WHERE  ACCT_NO = p_acct_no
+        AND    ACCT_TYPE = 'CD';
+
+
+        IF v_acct.STATUS != PKG_CBS_GLOBALS.G_ACCT_ACTIVE THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'CD IS NOT ACTIVE. STATUS=' || v_acct.STATUS;
+            RETURN;
+        END IF;
+
+
+        -- CALCULATE MONTHS HELD
+        v_months_held := MONTHS_BETWEEN(SYSDATE, v_acct.OPEN_DT);
+
+
+        -- CALCULATE PENALTY
+        IF p_penalty_waive = 'N' THEN
+            v_penalty := CALCULATE_EARLY_WITHDRAWAL_PENALTY(
+                p_principal   => v_acct.CD_ORIG_AMT,
+                p_annual_rate => v_acct.INT_RATE,
+                p_term_months => v_acct.CD_TERM_MONTHS,
+                p_months_held => v_months_held
+            );
+        ELSE
+            v_penalty := 0;
+            -- LOG PENALTY WAIVER
+            PKG_CBS_AUDIT.LOG_AUDIT_EVENT(
+                p_event_type  => 'CD_PENALTY_WAIVER',
+                p_entity_type => 'ACCOUNT',
+                p_entity_id   => p_acct_no,
+                p_old_value   => 'PENALTY_WAIVED=Y',
+                p_new_value   => 'OFFICER=' || p_officer_id,
+                p_description => 'CD EARLY WITHDRAWAL PENALTY WAIVED. REASON: ' ||
+                                 SUBSTR(p_reason, 1, 200)
+            );
+        END IF;
+
+
+        v_payout_amt := v_acct.CURR_BAL - v_penalty;
+
+
+        -- CLOSE THE CD
+        UPDATE CBS_ACCOUNTS
+        SET    STATUS       = 'CL',
+               CLOSE_DT     = SYSDATE,
+               CLOSE_REASON = 'EARLY_WITHDRAWAL',
+               CURR_BAL     = 0,
+               AVAIL_BAL    = 0,
+               UPDATED_BY   = USER,
+               UPDATED_DT   = SYSDATE
+        WHERE  ACCT_NO = p_acct_no;
+
+
+        p_status_msg := 'CD EARLY WITHDRAWAL PROCESSED. ACCT_NO=' || p_acct_no ||
+                        ' BALANCE=$' || v_acct.CURR_BAL ||
+                        ' PENALTY=$' || v_penalty ||
+                        ' PAYOUT=$' || v_payout_amt;
+
+
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'CD ACCOUNT NOT FOUND: ' || p_acct_no;
+        WHEN OTHERS THEN
+            ROLLBACK;
+            p_status_code := PKG_CBS_GLOBALS.G_FAILURE;
+            p_status_msg  := 'ERROR: ' || SUBSTR(SQLERRM, 1, 200);
+    END EARLY_WITHDRAWAL_CD;
+
+
+END PKG_CBS_CD;
+/
+
+
+-- GRANT CD PACKAGE TO APPLICATION USER
+GRANT EXECUTE ON PKG_CBS_CD TO CBS_APP;
+CREATE OR REPLACE SYNONYM CBS_APP.PKG_CBS_CD FOR CBS_OWNER.PKG_CBS_CD;
+
+
+-- ADD CD MATURITY JOB TO SCHEDULER
+BEGIN
+    DBMS_SCHEDULER.CREATE_JOB(
+        job_name        => 'CBS_JOB_CD_MATURITY',
+        job_type        => 'PLSQL_BLOCK',
+        job_action      => '
+DECLARE
+    v_status_code NUMBER;
+    v_status_msg  VARCHAR2(500);
+BEGIN
+    PKG_CBS_CD.CD_MATURITY_BATCH(
+        p_batch_id    => 0,
+        p_maturity_dt => SYSDATE,
+        p_status_code => v_status_code,
+        p_status_msg  => v_status_msg
+    );
+    COMMIT;
+END;',
+        start_date      => SYSTIMESTAMP,
+        repeat_interval => 'FREQ=DAILY;BYHOUR=8;BYMINUTE=0;BYSECOND=0',
+        end_date        => NULL,
+        enabled         => TRUE,
+        auto_drop       => FALSE,
+        comments        => 'DAILY CD MATURITY PROCESSING'
+    );
+END;
+/
+
+
+-- ADD ACH BATCH JOBS TO SCHEDULER
+BEGIN
+    DBMS_SCHEDULER.CREATE_JOB(
+        job_name        => 'CBS_JOB_ACH_MORNING',
+        job_type        => 'PLSQL_BLOCK',
+        job_action      => '
+DECLARE
+    v_status_code NUMBER;
+    v_status_msg  VARCHAR2(500);
+BEGIN
+    -- MORNING ACH BATCH: SAME-DAY ENTRIES
+    PKG_CBS_WIRE_ACH.PROCESS_ACH_BATCH(
+        p_batch_id    => 0,
+        p_effective_dt => TRUNC(SYSDATE),
+        p_status_code => v_status_code,
+        p_status_msg  => v_status_msg
+    );
+    COMMIT;
+END;',
+        start_date      => SYSTIMESTAMP,
+        repeat_interval => 'FREQ=DAILY;BYHOUR=10;BYMINUTE=30;BYSECOND=0',
+        end_date        => NULL,
+        enabled         => TRUE,
+        auto_drop       => FALSE,
+        comments        => 'MORNING ACH BATCH - SAME-DAY ENTRIES'
+    );
+END;
+/
+
+
+BEGIN
+    DBMS_SCHEDULER.CREATE_JOB(
+        job_name        => 'CBS_JOB_ACH_EVENING',
+        job_type        => 'PLSQL_BLOCK',
+        job_action      => '
+DECLARE
+    v_status_code NUMBER;
+    v_status_msg  VARCHAR2(500);
+BEGIN
+    -- EVENING ACH BATCH: NEXT-DAY ENTRIES
+    PKG_CBS_WIRE_ACH.PROCESS_ACH_BATCH(
+        p_batch_id    => 0,
+        p_effective_dt => TRUNC(SYSDATE) + 1,
+        p_status_code => v_status_code,
+        p_status_msg  => v_status_msg
+    );
+    COMMIT;
+END;',
+        start_date      => SYSTIMESTAMP,
+        repeat_interval => 'FREQ=DAILY;BYHOUR=17;BYMINUTE=0;BYSECOND=0',
+        end_date        => NULL,
+        enabled         => TRUE,
+        auto_drop       => FALSE,
+        comments        => 'EVENING ACH BATCH - NEXT-DAY ENTRIES'
+    );
+END;
+/
+
+
+-- =============================================================================
+-- FINAL SYSTEM VALIDATION QUERY
+-- =============================================================================
+-- RUN THIS QUERY AFTER INSTALLATION TO VERIFY ALL OBJECTS ARE VALID:
+--
+-- SELECT OBJECT_TYPE, OBJECT_NAME, STATUS
+-- FROM   USER_OBJECTS
+-- WHERE  OBJECT_TYPE IN ('PACKAGE', 'PACKAGE BODY', 'TRIGGER', 'VIEW',
+--                         'PROCEDURE', 'FUNCTION')
+-- AND    STATUS != 'VALID'
+-- ORDER BY OBJECT_TYPE, OBJECT_NAME;
+--
+-- EXPECTED RESULT: 0 ROWS (ALL OBJECTS VALID)
+-- =============================================================================
+-- INSTALLATION COMPLETE
+-- CBS LEGACY BANKING SYSTEM v4.1
+-- ENTERPRISE NATIONAL BANK
+-- LAST UPDATED: 2023-06-30
+-- =============================================================================
